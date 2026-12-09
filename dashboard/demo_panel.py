@@ -5,11 +5,12 @@ from decimal import Decimal
 from pathlib import Path
 
 import streamlit as st
-from dotenv import load_dotenv
 
 from src.demo_policy import BALANCE_MILESTONE, MAX_ALLOCATION, MIN_EDGE
 from src.reliable_io import read_json
 from src.trading_control import TradingControl
+
+from src.local_environment import load_local_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "demo_execution"
@@ -121,8 +122,50 @@ def market_monitor(status):
             st.json(decision)
 
 
+def render_paper_account(root=ROOT, *, history_only=False):
+    status = load_status(root / "data" / "live" / "paper" / "status.json")
+    market = load_status(root / "data" / "live" / "research" / "market_status.json")
+    if history_only:
+        st.subheader("Paper trade history")
+        st.dataframe(status.get("history", []), hide_index=True)
+        return
+    st.subheader("Paper account")
+    if not 0 <= seconds_since(status.get("timestamp")) <= 45:
+        st.warning("Paper worker status is unavailable or stale.")
+    if market and 0 <= seconds_since(market.get("timestamp")) <= 90:
+        first, second = st.columns(2)
+        first.metric("ETH spot", money(market.get("eth_spot")))
+        second.metric("Active ETH contract", market.get("ticker") or "Waiting for rollover")
+    cols = st.columns(4)
+    for col, name, key in zip(cols, ("Available cash", "Realized P&L", "Unrealized at bid", "Fees"),
+                              ("available_cash", "realized_pnl", "unrealized_pnl", "fees")):
+        col.metric(name, money(status.get(key)))
+    if status.get("status"):
+        st.caption(status["status"].replace("_", " "))
+    if status.get("milestone_reached"):
+        st.success("Paper cash milestone reached.")
+    prediction = load_status(root / "data" / "live" / "predictions" / "prediction_status.json")
+    from src.prediction_freshness import current_prediction
+
+    if current_prediction(prediction, datetime.now(timezone.utc)):
+        probability = Decimal(str(prediction["probability_combined"]))
+        st.caption(f"V4 Combined YES {probability:.1%} · Confidence {max(probability, 1-probability):.1%}")
+    else:
+        st.caption("V4 prediction waiting · " + prediction.get("status", "offline"))
+    decision = status.get("decision", {})
+    if decision.get("net_edge") is not None:
+        st.metric("Estimated net entry edge", f"{Decimal(decision['net_edge']):.2%}")
+    with st.expander("Paper risk and latest decision"):
+        st.json({"settings": status.get("settings", {}), "daily_losses": status.get("daily_losses"),
+                 "cumulative_losses": status.get("cumulative_losses"), "decision": decision})
+    st.markdown("**Open Paper position**")
+    st.dataframe(status.get("positions", []), hide_index=True)
+    st.markdown("**Paper trade history**")
+    st.dataframe(status.get("history", []), hide_index=True)
+
+
 def render_demo_panel():
-    load_dotenv(ROOT / ".env")
+    load_local_environment(ROOT)
     control = TradingControl(DATA / "demo_control.db")
     state = control.status()
     status = load_status(DATA / "worker_status.json")
@@ -137,11 +180,12 @@ def render_demo_panel():
     c1.metric("Selected mode", mode.title())
     c2.metric("New entries", "ENABLED" if active and (mode != "demo" or armed) else "PAUSED")
     c3.metric("Live mode", "LOCKED")
-    st.caption(f"Demo worker · {status['status'] if healthy else 'OFFLINE / STALE'}")
+    if mode == "demo":
+        st.caption(f"Demo worker · {status['status'] if healthy else 'OFFLINE / STALE'}")
 
     if mode == "demo" and not armed:
         st.info("Demo submission is disabled by the local automation setting.")
-    if status.get("reason"):
+    if mode == "demo" and status.get("reason"):
         st.caption(status["reason"].replace("_", " "))
     if state["emergency_stop"]:
         st.error("Emergency Stop is active. New entries and protective orders are paused.")
@@ -181,28 +225,34 @@ def render_demo_panel():
             st.rerun()
     st.caption("Pause keeps protective exits active. Emergency Stop blocks new submissions and reports open positions.")
 
-    with st.expander("Demo risk settings"):
-        st.caption("Entries pause after changes. Daily loss $3 · cumulative loss $5 · 50% stop · one position")
-        with st.form("demo_risk_form"):
-            current = state["demo_risk"]
-            allocation = st.number_input(
-                "Maximum allocation (%)", min_value=0.1, max_value=float(MAX_ALLOCATION * 100),
-                value=float(Decimal(current["allocation"]) * 100), step=0.1, disabled=not allowed,
-            )
-            edge = st.number_input(
-                "Minimum net edge (%)", min_value=float(MIN_EDGE * 100), max_value=100.0,
-                value=float(Decimal(current["minimum_edge"]) * 100), step=0.1, disabled=not allowed,
-            )
-            if st.form_submit_button("Save limits and pause", disabled=not allowed):
-                control.configure_demo_risk(Decimal(str(allocation)) / 100, Decimal(str(edge)) / 100)
-                st.rerun()
+    if mode == "paper":
+        render_paper_account()
+        with st.expander("Production readiness"):
+            st.info("Production is locked. Optional read-only account sync can run with -ProductionReadOnly.")
+            st.caption("No production execution or transfer authorization is available in this build.")
+    else:
+        with st.expander("Demo risk settings"):
+            st.caption("Entries pause after changes. Daily loss $3 · cumulative loss $5 · 50% stop · one position")
+            with st.form("demo_risk_form"):
+                current = state["demo_risk"]
+                allocation = st.number_input(
+                    "Maximum allocation (%)", min_value=0.1, max_value=float(MAX_ALLOCATION * 100),
+                    value=float(Decimal(current["allocation"]) * 100), step=0.1, disabled=not allowed,
+                )
+                edge = st.number_input(
+                    "Minimum net edge (%)", min_value=float(MIN_EDGE * 100), max_value=100.0,
+                    value=float(Decimal(current["minimum_edge"]) * 100), step=0.1, disabled=not allowed,
+                )
+                if st.form_submit_button("Save limits and pause", disabled=not allowed):
+                    control.configure_demo_risk(Decimal(str(allocation)) / 100, Decimal(str(edge)) / 100)
+                    st.rerun()
 
-    realtime_demo_status(status)
-    market_monitor(status)
-    with st.expander("Worker and reconciliation status"):
-        st.json({key: status.get(key) for key in (
-            "timestamp", "account_verified_at", "status", "reason", "last_order",
-            "live_trading_enabled",
-        )})
+        realtime_demo_status(status)
+        market_monitor(status)
+        with st.expander("Worker and reconciliation status"):
+            st.json({key: status.get(key) for key in (
+                "timestamp", "account_verified_at", "status", "reason", "last_order",
+                "live_trading_enabled",
+            )})
     with st.expander("Control history"):
         st.dataframe(control.history(), hide_index=True)

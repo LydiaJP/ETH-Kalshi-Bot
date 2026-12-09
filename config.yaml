@@ -65,3 +65,13 @@ capital_management:
   cross_exchange_access_user_confirmed: true
   maximum_daily_loss_fraction: 0.2
   maximum_total_loss_fraction: 0.3333333333333333
+
+paper_trading:
+  max_open_positions: 1
+  starting_balance: 15
+  max_allocation: 0.10
+  stop_loss: 0.50
+  daily_loss: 3
+  cumulative_loss: 5
+  minimum_edge: 0.075
+  milestone: 100

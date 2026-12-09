@@ -45,9 +45,15 @@ class KalshiClient:
         response = self.session.get(
             f"{self.BASE_URL}{endpoint}",
             params=params,
-            timeout=15
+            timeout=15,
+            allow_redirects=False,
         )
-
+        if 300 <= response.status_code < 400:
+            raise RuntimeError("UNEXPECTED_PUBLIC_KALSHI_REDIRECT")
+        if endpoint.endswith("/orderbook") and (
+            response.elapsed.total_seconds() > 3 or int(response.headers.get("Age", "0")) > 3
+        ):
+            raise RuntimeError("STALE_PUBLIC_ORDERBOOK")
         response.raise_for_status()
 
         return response.json()

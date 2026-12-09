@@ -1,6 +1,7 @@
 param(
     [ValidateSet("start", "stop", "restart", "status")]
     [string]$Action = "status",
+    [switch]$Demo,
     [switch]$Research,
     [switch]$ProductionReadOnly
 )
@@ -27,11 +28,15 @@ New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
 
 $Services = [ordered]@{
     "Main AI" = "-m src.bot"
-    "Demo Worker" = "-m src.demo_worker"
+    "Learning and News" = "-m src.research_intelligence"
     "Dashboard" = "-m streamlit run dashboard/app.py --server.headless true --server.address 127.0.0.1"
 }
 
-if ($ProductionReadOnly -or $Research) {
+if ($Demo) {
+    $Services["Demo Worker"] = "-m src.demo_worker"
+}
+
+if ($ProductionReadOnly) {
     $Services["Market Stream"] = "-m src.stream_coordinator"
     $Services["Account Sync"] = "-m src.account_sync --interval 30"
 }
@@ -204,7 +209,7 @@ function Show-Status {
     Write-Host "Running services: $Running/$($KnownNames.Count)"
     Write-Host "Dashboard: http://localhost:8501"
     Write-Host "Logs: $LogDir"
-    Write-Host "Mode: Paper, Shadow and Kalshi Demo"
+    Write-Host "Production submission locked. Demo is an optional service."
 }
 
 function Stop-AllServices {
@@ -226,9 +231,14 @@ function Stop-AllServices {
 
         if ($Process) {
 
-            Stop-Process `
-                -Id $Process.Id `
-                -ErrorAction SilentlyContinue
+            if ($WindowsHost) {
+                # Windows venv launchers can have a child Python interpreter.
+                $Taskkill = Join-Path $env:SystemRoot "System32/taskkill.exe"
+                & $Taskkill /PID $Process.Id /T /F 2>$null | Out-Null
+            } else {
+                Stop-Process -Id $Process.Id -ErrorAction SilentlyContinue
+            }
+            Wait-Process -Id $Process.Id -Timeout 10 -ErrorAction SilentlyContinue
 
             Write-Host "[STOPPED] $Name" `
                 -ForegroundColor Yellow
@@ -298,7 +308,14 @@ switch ($Action) {
 
         try {
 
-            & $Python -m src.app_preflight
+            # Child processes inherit the same profile, including Streamlit.
+            $env:ETH_BOT_SERVICE_PROFILE = if ($Demo) { "demo" } else { "paper" }
+            if (-not $Demo) { $env:KALSHI_DEMO_AUTOMATION = "0" }
+            if ($script:State.Count -gt 0) { Stop-AllServices }
+            $env:PYTHONUNBUFFERED = "1"
+            $Preflight = @("-m", "src.app_preflight")
+            if ($Demo) { $Preflight += "--demo" }
+            & $Python @Preflight
             if ($LASTEXITCODE -ne 0) {
                 throw "Application preflight failed."
             }

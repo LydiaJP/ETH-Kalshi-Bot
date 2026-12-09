@@ -7,9 +7,10 @@ import requests
 import re
 
 from pathlib import Path
-from dotenv import load_dotenv
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa, padding
+
+from src.local_environment import load_local_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,7 +18,7 @@ class DemoClient:
     BASE_URL = "https://external-api.demo.kalshi.co"
 
     def __init__(self):
-        load_dotenv(ROOT / ".env")
+        load_local_environment(ROOT)
 
         self.key_id = os.getenv("KALSHI_DEMO_API_KEY_ID")
         key_path = os.getenv("KALSHI_DEMO_PRIVATE_KEY_PATH")
@@ -28,6 +29,8 @@ class DemoClient:
         if self.key_id == os.getenv("KALSHI_API_KEY_ID"):
             raise RuntimeError("Production key rejected")
 
+        if "-----BEGIN" in key_path or "\n" in key_path:
+            raise ValueError("Demo key setting must point to a private key file")
         path = (ROOT / key_path).resolve()
 
         production_path = os.getenv(

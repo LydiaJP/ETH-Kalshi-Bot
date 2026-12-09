@@ -290,6 +290,15 @@ class DemoWorker:
             return self.publish("WAITING", reason="PREDICTION_UNAVAILABLE")
         if prediction.get("ready") is not True or prediction.get("prediction_parity_passed") is not True:
             return self.publish("WAITING", reason="PREDICTION_NOT_READY")
+        if self.prediction == PREDICTION:
+            try:
+                readiness = read_json(PREDICTION.with_name("prediction_status.json"))
+            except (OSError, ValueError):
+                return self.publish("WAITING", reason="PREDICTION_NOT_READY")
+            if readiness.get("ready") is not True or any(
+                readiness.get(key) != prediction.get(key) for key in ("ticker", "decision_time", "timestamp")
+            ):
+                return self.publish("WAITING", reason="PREDICTION_NOT_READY")
 
         now = self.now()
         from src.research_intelligence import news_entry_pause, validated_decision

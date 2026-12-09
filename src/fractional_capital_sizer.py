@@ -11,8 +11,8 @@ class FractionalCapitalSizer:
     QUANTITY_STEP = Decimal("0.01")
 
     @classmethod
-    def estimate_fee(cls, quantity, price):
-        fee = cls.FEE_RATE * quantity * price * (1 - price)
+    def estimate_fee(cls, quantity, price, fee_rate=None):
+        fee = (cls.FEE_RATE if fee_rate is None else fee_rate) * quantity * price * (1 - price)
 
         return fee.quantize(
             Decimal("0.01"),
@@ -31,6 +31,8 @@ class FractionalCapitalSizer:
         max_quantity=None,
         allocation=MAX_ALLOCATION,
         minimum_edge=MIN_EDGE,
+        quantity_step=QUANTITY_STEP,
+        fee_rate=None,
     ):
         cash, probability, price, daily_remaining, total_remaining = (
             Decimal(str(value))
@@ -88,17 +90,17 @@ class FractionalCapitalSizer:
         )
 
         quantity = (budget / price).quantize(
-            cls.QUANTITY_STEP,
+            quantity_step,
             rounding=ROUND_DOWN,
         )
 
         if max_quantity is not None:
             quantity = min(quantity, Decimal(str(max_quantity)).quantize(
-                cls.QUANTITY_STEP, rounding=ROUND_DOWN,
+                quantity_step, rounding=ROUND_DOWN,
             ))
 
-        while quantity >= cls.QUANTITY_STEP:
-            fee = cls.estimate_fee(quantity, price)
+        while quantity >= quantity_step:
+            fee = cls.estimate_fee(quantity, price, fee_rate)
             cost = quantity * price + fee
             expected_profit = quantity * probability - cost
             net_edge = expected_profit / quantity
@@ -121,7 +123,7 @@ class FractionalCapitalSizer:
                     "live_trading_enabled": False,
                 }
 
-            quantity -= cls.QUANTITY_STEP
+            quantity -= quantity_step
 
         return reject("NO_AFFORDABLE_POSITIVE_EDGE")
 

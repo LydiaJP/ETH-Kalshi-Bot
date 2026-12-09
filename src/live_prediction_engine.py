@@ -545,19 +545,15 @@ class LivePredictionEngine:
 
         self.atomic_json(self.directory / "latest_prediction.json", record)
 
-        history_path = self.directory / "prediction_history.csv"
-
-        dataframe.to_csv(
-            history_path, mode="a", header=not history_path.exists(), index=False
+        paths = (
+            self.directory / "prediction_history.csv",
+            self.archive_directory / f"{record['ticker']}_predictions.csv",
         )
-
-        contract_path = self.archive_directory / f"{record['ticker']}_predictions.csv"
-
-        dataframe.to_csv(
-            contract_path, mode="a", header=not contract_path.exists(), index=False
-        )
-
-        self.atomic_json(self.directory / "prediction_status.json", record)
+        for path in paths:
+            exists = path.exists() and path.stat().st_size > 0
+            columns = pd.read_csv(path, nrows=0).columns if exists else dataframe.columns
+            # Existing runtime logs can have an older column order or omit new metadata.
+            dataframe.reindex(columns=columns).to_csv(path, mode="a", header=not exists, index=False)
 
     # =========================================
     # 10. DISPLAY LIVE PREDICTIONS
@@ -646,7 +642,19 @@ class LivePredictionEngine:
         status = self.feature_engine.refresh()
 
         if status is None:
-            return None
+            active = self.feature_engine.kalshi_buffer.active_contract
+            boundary = self.feature_engine.completed_boundary()
+            candidate = getattr(self.feature_engine, "latest_status", None)
+            if not (
+                active and candidate and self.utc_now() < active["contract_end"]
+                and candidate["ticker"] == active["ticker"]
+                and pd.Timestamp(candidate["decision_time"]) == boundary
+            ):
+                self.invalidate_status(getattr(
+                    self.feature_engine, "last_wait_reason", "WAITING_FOR_SYNCHRONIZED_FEATURES",
+                ))
+                return None
+            status = candidate
 
         dataset = self.feature_engine.latest_features
 
@@ -670,6 +678,7 @@ class LivePredictionEngine:
 
             return None
 
+        self.atomic_json(self.directory / "prediction_status.json", record)
         self.last_prediction_key = key
 
         self.successful_predictions += 1

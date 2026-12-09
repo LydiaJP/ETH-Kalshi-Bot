@@ -5,7 +5,6 @@ from pathlib import Path
 
 import streamlit as st
 import pandas as pd
-from dotenv import load_dotenv
 
 
 # =========================================
@@ -21,6 +20,8 @@ if str(ROOT) not in sys.path:
 # =========================================
 # 2. DASHBOARD IMPORTS
 # =========================================
+
+from src.local_environment import load_local_environment
 
 from dashboard.data_loader import (
     load_accounts,
@@ -68,7 +69,7 @@ from dashboard.stream_panel import render_stream_panel
 from dashboard.stream_health import render_stream_health
 from dashboard.contract_timer import render_stream_timer
 
-from dashboard.demo_panel import render_demo_panel
+from dashboard.demo_panel import render_demo_panel, render_paper_account
 from dashboard.research_panel import render_research_panel
 from dashboard.styles import apply_styles
 from dashboard.realtime_page import render_realtime_research
@@ -94,7 +95,7 @@ st.set_page_config(
 
 apply_styles()
 
-load_dotenv(ROOT / ".env")
+load_local_environment(ROOT)
 if os.getenv("ETH_BOT_REMOTE_AUTH") == "1":
     if not st.user.is_logged_in:
         st.button("Sign in", on_click=st.login)
@@ -121,7 +122,7 @@ with st.sidebar:
         "Trade History", "Learning & News", "System Monitoring",
     ]
     if st.toggle("Research and account views", key="advanced_views"):
-        pages.extend([
+        pages.extend(["Legacy Paper Portfolio", "Legacy Paper History",
             "V5 Research & Growth", "Trading Signals", "Personal Account",
             "Performance Analytics", "Model Intelligence", "Execution Intelligence",
         ])
@@ -1341,6 +1342,9 @@ def render_dashboard():
             render_signals()
 
         elif page == "Portfolio":
+            render_paper_account()
+
+        elif page == "Legacy Paper Portfolio":
             render_portfolio()
 
         elif page == "Personal Account":
@@ -1356,6 +1360,9 @@ def render_dashboard():
             render_execution_intelligence()
 
         elif page == "Trade History":
+            render_paper_account(history_only=True)
+
+        elif page == "Legacy Paper History":
             render_trade_history()
 
         elif page == "Trading Control":

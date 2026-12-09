@@ -1,15 +1,16 @@
 import streamlit as st
 
-from dashboard.demo_panel import DATA, load_status, seconds_since
+from dashboard.demo_panel import ROOT, load_status, seconds_since
 
 
 def render_research_panel():
-    root = DATA / "research"
+    root = ROOT / "data" / "live" / "research"
     learning = load_status(root / "learning_status.json")
     news = load_status(root / "news_status.json")
     health = load_status(root / "research_health.json")
     shadow = load_status(root / "shadow_predictions.json")
     st.header("Learning & News")
+    st.caption("Paper uses the fixed V4 Combined model. The public research worker evaluates challengers in shadow.")
     model_tab, news_tab = st.tabs(("Adaptive learning", "News intelligence"))
     with model_tab:
         champion = learning.get("technical", {}).get("id", "v4-combined")

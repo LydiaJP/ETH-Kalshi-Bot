@@ -75,11 +75,12 @@ def news_entry_pause(root, now):
 
 
 class ResearchIntelligence:
-    def __init__(self, data, prediction, client):
+    def __init__(self, data, prediction, client, status_path=None):
         self.data = data
         self.root = data / "research"
         self.prediction = prediction
         self.client = client
+        self.status_path = status_path or data / "worker_status.json"
         self.learner = AdaptiveLearning(self.root)
         self.news = NewsIntelligence(self.root)
         self.last_sample = None
@@ -125,7 +126,10 @@ class ResearchIntelligence:
         if "combined" not in values:
             return
         context = prediction.get("learning_context", {})
-        worker = snapshot(self.data / "worker_status.json")
+        worker = snapshot(self.status_path)
+        decision = worker.get("decision", {})
+        if not isinstance(decision, dict):
+            decision = {}
         decision_time = timestamp(prediction["timestamp"])
         sentiment = prior_news(self.root, decision_time)
         self.learner.observe({
@@ -134,8 +138,12 @@ class ResearchIntelligence:
             "regime": context.get("regime", "UNKNOWN"), "patterns": context.get("patterns", []),
             "news": sentiment, "fee_rate": self.last_fee,
             "strike": str(market["floor_strike"]), "event_ticker": market["event_ticker"],
-            "decision": worker.get("action", "WAIT") if worker.get("ticker") == ticker else "WAIT",
-            "reason": worker.get("reason") if worker.get("ticker") == ticker else "NO_OBSERVED_ORDER",
+            "decision": worker.get("action", worker.get("status", "WAIT")) if (
+                worker.get("ticker") == ticker or decision.get("ticker") == ticker
+            ) else "WAIT",
+            "reason": worker.get("reason", worker.get("status")) if (
+                worker.get("ticker") == ticker or decision.get("ticker") == ticker
+            ) else "NO_OBSERVED_ORDER",
         })
         report = snapshot(self.learner.report_path)
         active = report.get("technical", BASELINE)
@@ -167,13 +175,29 @@ class ResearchIntelligence:
             ):
                 self.learner.label(ticker, market["result"], datetime.now(timezone.utc))
 
-    def run(self, stop):
-        next_news = next_fit = datetime.min.replace(tzinfo=timezone.utc)
+    def public_market_snapshot(self, now):
+        from src.market_data import MarketData
+
+        spot = MarketData()
+        try:
+            price = spot.get_current_price()
+        finally:
+            spot.session.close()
+        markets = self.client.get_active_markets()
+        tickers = [item["ticker"] for item in markets if item.get("status") == "active"]
+        atomic_json(self.root / "market_status.json", {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "eth_spot": price, "ticker": tickers[0] if len(tickers) == 1 else None,
+        })
+
+    def run(self, stop, *, public_monitor=False):
+        next_news = next_fit = next_market = datetime.min.replace(tzinfo=timezone.utc)
         log = logging.getLogger("demo_research")
         while not stop.is_set():
             now = datetime.now(timezone.utc)
             for action, due in (
                 (self.collect, True), (self.settle, now >= next_fit),
+                (self.public_market_snapshot, public_monitor and now >= next_market),
                 (self.learner.refresh, now >= next_fit), (self.news.refresh, now >= next_news),
             ):
                 if due:
@@ -189,4 +213,32 @@ class ResearchIntelligence:
                 next_fit = now + timedelta(minutes=2)
             if now >= next_news:
                 next_news = now + timedelta(minutes=2)
+            if now >= next_market:
+                next_market = now + timedelta(seconds=45)
             stop.wait(15)
+
+
+def main():
+    from pathlib import Path
+    from threading import Event
+
+    from src.kalshi_client import KalshiClient
+    from src.reliable_io import worker_lock
+
+    live = Path("data/live")
+    client = KalshiClient()
+    with worker_lock(live / "research" / "worker.lock"):
+        research = ResearchIntelligence(
+            live, live / "predictions" / "latest_prediction.json", client,
+            status_path=live / "paper" / "status.json",
+        )
+        try:
+            research.run(Event(), public_monitor=True)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            client.session.close()
+
+
+if __name__ == "__main__":
+    main()

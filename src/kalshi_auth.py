@@ -5,15 +5,16 @@ from pathlib import Path
 from decimal import Decimal
 
 import requests
-from dotenv import load_dotenv
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
 
+from src.local_environment import load_local_environment
+
 ROOT = Path(__file__).resolve().parents[1]
 
-load_dotenv(ROOT / ".env")
+load_local_environment(ROOT)
 
 
 class KalshiAuth:

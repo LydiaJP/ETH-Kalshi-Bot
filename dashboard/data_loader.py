@@ -7,6 +7,8 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from src.prediction_freshness import current_prediction
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
@@ -169,7 +171,8 @@ def load_system_status():
         "Kalshi Market Buffer": LIVE / "kalshi" / "buffer_status.json",
         "Feature Engineering": LIVE / "features" / "feature_status.json",
         "Prediction Engine": LIVE / "predictions" / "prediction_status.json",
-        "Paper Execution": LIVE / "execution" / "execution_status.json",
+        "Paper Execution": LIVE / "paper" / "status.json",
+        "Public Market Monitor": LIVE / "research" / "market_status.json",
     }
 
     rows = []
@@ -232,13 +235,11 @@ def load_latest_prediction():
     except (KeyError, ValueError, TypeError):
         prediction["seconds_remaining"] = 0
 
-    prediction["is_current"] = (
-        bot_is_running()
-        and prediction.get("ready") is True
-        and prediction.get("prediction_parity_passed") is True
-        and age is not None
-        and age <= 30
-        and prediction["seconds_remaining"] > 0
+    status = read_json(LIVE / "predictions" / "prediction_status.json") or {}
+    prediction["is_current"] = bool(
+        bot_is_running() and status.get("ready") is True
+        and all(status.get(key) == prediction.get(key) for key in ("ticker", "decision_time", "timestamp"))
+        and current_prediction(prediction, utc_now())
     )
 
     return prediction

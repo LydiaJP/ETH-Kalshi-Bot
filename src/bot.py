@@ -14,13 +14,14 @@ from src.live_prediction_engine import LivePredictionEngine
 from src.live_feature_engineering import LiveFeatureEngineering
 from src.trading_database import TradingDatabase
 from src.paper_execution import PaperExecution
+from src.paper_trader import PaperTrader
+from src.reliable_io import read_json, worker_lock
 from src.trading_control import TradingControl
 
 
 class ETHKalshiBot:
     REFRESH_SECONDS = 5
     HEARTBEAT_SECONDS = 60
-    MAX_CONSECUTIVE_ERRORS = 5
 
     def __init__(self):
 
@@ -48,9 +49,12 @@ class ETHKalshiBot:
             self.logger.addHandler(handler)
 
         self.database = TradingDatabase()
-        self.prediction = LivePredictionEngine()
+        self.prediction = None
+        self.next_prediction_load = 0
 
+        Path("data/live/predictions").mkdir(parents=True, exist_ok=True)
         self.control = TradingControl(Path("data/demo_execution/demo_control.db"))
+        self.paper = PaperTrader(self.control, self.config)
         self.execution = PaperExecution(
             database=self.database,
             entry_guard=lambda: self.control.entry_guard(selected_mode="paper"),
@@ -112,8 +116,7 @@ class ETHKalshiBot:
         print("Mode: AUTOMATED PAPER TRADING")
         print("Asset: ETH")
         print("Contract interval: 15 minutes")
-        print("Research model: Market Correction")
-        print("Strategies: B1, B2, B3")
+        print("Paper entry model: V4 Combined")
         print("Real-money orders: DISABLED")
 
         self.save_status("INITIALIZING")
@@ -124,21 +127,6 @@ class ETHKalshiBot:
             raise RuntimeError("Startup database audit failed.")
 
         print("\nDatabase reconciliation: PASS")
-
-        self.prediction.invalidate_status("COORDINATOR_INITIALIZING")
-
-        self.prediction.validate_historical_predictions()
-
-        if not self.prediction.parity_passed:
-            raise RuntimeError("Historical prediction parity failed.")
-
-        self.prediction.feature_engine = LiveFeatureEngineering()
-
-        if (
-            self.prediction.feature_engine.feature_columns
-            != self.prediction.feature_columns
-        ):
-            raise RuntimeError("Live model feature schema mismatch.")
 
         # Recover positions left open during
         # an earlier session.
@@ -159,12 +147,29 @@ class ETHKalshiBot:
             "BOT_STARTED", "Automated paper coordinator initialized."
         )
 
-        self.save_status("READY", ready=True)
+        self.save_status("WAITING_FOR_PREDICTION_MODEL")
 
         self.display_accounts()
 
-        print("\nAll startup checks passed.")
-        print("Automated paper trading is ready.")
+        print("Paper accounting initialized.")
+
+    def load_prediction_engine(self):
+        candidate = LivePredictionEngine()
+        candidate.invalidate_status("VALIDATING_V4_PARITY")
+        candidate.validate_historical_predictions()
+        candidate.feature_engine = LiveFeatureEngineering()
+        if not candidate.parity_passed or candidate.feature_engine.feature_columns != candidate.feature_columns:
+            raise RuntimeError("V4_SCHEMA_OR_PARITY_REJECTED")
+        self.prediction = candidate
+
+    def invalidate_prediction(self, reason):
+        if self.prediction is not None:
+            self.prediction.invalidate_status(reason)
+        else:
+            self.atomic_status_write(Path("data/live/predictions/prediction_status.json"), {
+                "timestamp": self.utc_now().isoformat(), "ready": False, "status": reason,
+                "mode": "paper", "live_trading_enabled": False,
+            })
 
     # =========================================
     # 3. BOT STATUS
@@ -180,6 +185,7 @@ class ETHKalshiBot:
             "uptime_seconds": (now - self.started_at).total_seconds(),
             "status": status,
             "ready": ready,
+            "paper_status": str(self.paper.directory / "status.json"),
             "running": self.running,
             "initialized": self.initialized,
             "mode": "paper",
@@ -288,38 +294,35 @@ class ETHKalshiBot:
 
         self.cycles += 1
 
-        # The execution cycle settles positions even without a new prediction.
+        # Exits and settlements run before data refresh so inference failures cannot skip them.
+        positions, _ = self.paper.read_account()
+        legacy_open = bool(self.database.get_open_trades())
+        if positions:
+            self.paper.cycle(legacy_open=legacy_open)
+        self.execution.settle_open_positions()
+        self.database.expire_signals()
 
-        prediction = self.prediction.refresh()
-
-        if prediction is not None:
-            if (
-                prediction.get("mode") != "paper"
-                or prediction.get("live_trading_enabled") is not False
-            ):
-                raise RuntimeError("Unsafe prediction mode.")
-
-            self.predictions_generated += 1
-
-            self.last_prediction = prediction
-
-            self.prediction.display_prediction(prediction)
-
-            # Pass the prediction directly in memory.
-            # Do not depend on polling a status file.
-
-            state = self.control.status()
-            if state["enabled"] and not state["emergency_stop"] and state["last_action"] == "PAPER_START":
-                try:
-                    self.execution.refresh(prediction)
-                except RuntimeError as error:
-                    if str(error) not in ("TRADING_PAUSED", "EMERGENCY_STOP", "SELECTED_MODE_NOT_AUTHORIZED"):
-                        raise
-                    self.execution.refresh()
-            else:
-                self.execution.refresh()
-        else:
-            self.execution.refresh()
+        candidate = None
+        try:
+            if self.prediction is None and time.monotonic() >= self.next_prediction_load:
+                self.next_prediction_load = time.monotonic() + 60
+                self.invalidate_prediction("VALIDATING_V4_PARITY")
+                self.load_prediction_engine()
+            prediction = self.prediction.refresh() if self.prediction is not None else None
+            if prediction is not None:
+                self.predictions_generated += 1
+                self.last_prediction = prediction
+                self.prediction.display_prediction(prediction)
+            if self.last_prediction and not positions:
+                status = read_json(self.prediction.directory / "prediction_status.json")
+                if status.get("ready") is True and all(
+                    status.get(key) == self.last_prediction.get(key)
+                    for key in ("ticker", "timestamp", "decision_time")
+                ):
+                    candidate = self.last_prediction
+        finally:
+            if not positions:
+                self.paper.cycle(candidate, legacy_open=bool(self.database.get_open_trades()))
 
         audit = self.database.audit()
 
@@ -403,8 +406,8 @@ class ETHKalshiBot:
 
                     self.report_safely(
                         "prediction invalidation",
-                        self.prediction.invalidate_status,
-                        "COORDINATOR_ERROR",
+                        self.invalidate_prediction,
+                        "V4_ASSETS_UNAVAILABLE" if self.prediction is None else "COORDINATOR_ERROR",
                     )
                     self.report_safely(
                         "execution status",
@@ -418,11 +421,6 @@ class ETHKalshiBot:
                         error=str(error),
                     )
 
-                    if self.consecutive_errors >= self.MAX_CONSECUTIVE_ERRORS:
-                        raise RuntimeError(
-                            "Safety shutdown: repeated errors."
-                        ) from error
-
                     if not self.database.audit()["passed"]:
                         raise RuntimeError(
                             "Safety shutdown: database reconciliation failed."
@@ -434,8 +432,8 @@ class ETHKalshiBot:
                     self.report_safely(
                         "coordinator heartbeat status",
                         self.save_status,
-                        "RUNNING",
-                        ready=True,
+                        "RUNNING" if self.prediction is not None else "WAITING_FOR_PREDICTION_MODEL",
+                        ready=self.prediction is not None,
                     )
                     self.report_safely("console heartbeat", self.heartbeat)
 
@@ -462,11 +460,11 @@ class ETHKalshiBot:
         print("=" * 70)
 
         try:
-            self.prediction.invalidate_status("STOPPED")
+            self.invalidate_prediction("STOPPED")
 
             self.execution.save_status("STOPPED")
 
-            if self.prediction.feature_engine is not None:
+            if self.prediction is not None and self.prediction.feature_engine is not None:
                 engine = self.prediction.feature_engine
 
                 engine.invalidate_status("STOPPED")
@@ -487,6 +485,7 @@ class ETHKalshiBot:
 
         finally:
             self.execution.client.session.close()
+            self.paper.client.session.close()
 
             print("\nSESSION SUMMARY")
             print("-" * 70)
@@ -533,16 +532,14 @@ if __name__ == "__main__":
     if args.minutes is not None and args.minutes <= 0:
         parser.error("--minutes must be greater than zero.")
 
-    bot = ETHKalshiBot()
-
-    if args.validate_only:
-        try:
-            bot.initialize()
-
-            print("\nSTARTUP VALIDATION PASSED")
-
-        finally:
-            bot.shutdown()
-
-    else:
-        bot.run(duration_minutes=args.minutes)
+    with worker_lock(Path("data/live/bot/coordinator.lock")):
+        bot = ETHKalshiBot()
+        if args.validate_only:
+            try:
+                bot.initialize()
+                bot.load_prediction_engine()
+                print("\nSTARTUP VALIDATION PASSED")
+            finally:
+                bot.shutdown()
+        else:
+            bot.run(duration_minutes=args.minutes)

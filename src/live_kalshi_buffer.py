@@ -123,18 +123,16 @@ class LiveKalshiBuffer(KalshiPricing):
         if not markets:
             return None
 
+        now = self.utc_now()
+        markets = [item for item in markets if item.get("status") == "active"
+                   and pd.to_datetime(item.get("open_time"), utc=True) <= now
+                   < pd.to_datetime(item.get("close_time"), utc=True)]
+        if not markets:
+            return None
         if len(markets) != 1:
             raise RuntimeError("Unexpected number of active ETH 15-minute contracts.")
-
-        ticker = markets[0]["ticker"]
-
-        market = self.client.get_market(ticker)
-
-        if not market:
-            return None
-
-        if market.get("ticker") != ticker:
-            raise RuntimeError("Unexpected market ticker.")
+        market = markets[0]
+        ticker = market["ticker"]
 
         start = pd.to_datetime(market.get("open_time"), utc=True)
 

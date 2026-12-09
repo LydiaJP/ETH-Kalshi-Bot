@@ -389,7 +389,9 @@ class LiveCandleBuffer:
             ]
 
         else:
-            self.buffer = self.download_range(start, end)
+            raise FileNotFoundError(
+                "ETH_WARMUP_SEED_MISSING: restore data/ETH_1m.csv or data/live/candles/ETH_1m_buffer.pkl"
+            )
 
         print(f"Existing usable candles: {len(self.buffer):,}")
 
@@ -435,15 +437,15 @@ class LiveCandleBuffer:
 
         print(f"Repairing {len(ranges)} missing ranges...")
 
-        frames = [self.buffer]
-
-        for range_start, range_end in ranges:
-            downloaded = self.download_range(range_start, range_end)
-
-            if not downloaded.empty:
-                frames.append(downloaded)
-
-        self.buffer = self.normalize(pd.concat(frames))
+        # Repair one bounded window each cycle, prioritizing the oldest gap.
+        range_start, range_end = ranges[0]
+        batch_end = min(range_end, range_start + pd.Timedelta(minutes=self.BATCH_SIZE))
+        downloaded = self.download_range(range_start, batch_end)
+        if not downloaded.empty:
+            self.buffer = self.normalize(pd.concat([self.buffer, downloaded]))
+            temporary = self.cache_path.with_suffix(".tmp")
+            self.buffer.to_pickle(temporary)
+            temporary.replace(self.cache_path)
 
     def rebuild_timeframes(self, end):
 
@@ -615,10 +617,16 @@ class LiveCandleBuffer:
         remaining = self.missing_ranges(start, end)
 
         if remaining:
-            raise RuntimeError(
-                f"CANDLE_RECOVERY_INCOMPLETE: "
-                f"{len(remaining)} unresolved ranges"
-            )
+            report = {
+                "timestamp": self.utc_now().isoformat(), "completed_boundary": end.isoformat(),
+                "ready": False, "status": "CANDLE_RECOVERY_INCOMPLETE",
+                "remaining_ranges": len(remaining),
+                "missing_1m_candles": sum(int((b - a).total_seconds() / 60) for a, b in remaining),
+            }
+            temporary = self.directory / "buffer_status.tmp"
+            temporary.write_text(json.dumps(report), encoding="utf-8")
+            temporary.replace(self.directory / "buffer_status.json")
+            return report
 
         self.rebuild_timeframes(end)
 

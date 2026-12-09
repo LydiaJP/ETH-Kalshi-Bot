@@ -147,7 +147,7 @@ class LiveFeatureEngineering:
         self.atomic_json(self.directory / "feature_status.json", status)
 
     def invalidate_status(self, reason):
-
+        self.last_wait_reason = reason
         self.save_status(
             {
                 "timestamp": self.utc_now().isoformat(),
@@ -193,10 +193,9 @@ class LiveFeatureEngineering:
         with open(status_path, "r", encoding="utf-8") as file:
             current_status = json.load(file)
 
+        self.kalshi_status = current_status
         if not current_status.get("ready", False):
             return None
-
-        self.kalshi_status = current_status
 
         market_boundary = pd.to_datetime(current_status["completed_boundary"], utc=True)
 
@@ -674,7 +673,10 @@ class LiveFeatureEngineering:
         contract = self.refresh_buffers(boundary)
 
         if contract is None:
-            self.invalidate_status("WAITING_FOR_SYNCHRONIZED_DATA")
+            market = self.kalshi_status or {}
+            eth = self.eth_status or {}
+            reason = market.get("status", "KALSHI_NOT_READY") if eth.get("ready") else eth.get("status", "ETH_CANDLES_NOT_READY")
+            self.invalidate_status(reason)
 
             return None
 
@@ -737,6 +739,7 @@ class LiveFeatureEngineering:
             return None
 
         self.latest_features = dataset
+        self.latest_status = status
 
         self.last_feature_key = key
 

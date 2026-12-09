@@ -1,5 +1,7 @@
 # Progress and validation
 
+See the [Paper runtime repair report](PAPER_RUNTIME.md) for the newer Paper-first changes and production readiness checklist.
+
 ## Completion checklist
 
 - [x] Compared the archive with GitHub main at `880b4a1`. The archive supplied 74 active Python files absent on main. Retained 49 semantically equivalent shared Python files and the GitHub-only Streamlit theme. Integrated the archive's newer active implementations.
