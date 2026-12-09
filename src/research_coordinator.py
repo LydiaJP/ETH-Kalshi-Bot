@@ -1,7 +1,7 @@
-
 """Publish consistent research batches without touching trading balances."""
 
 import threading
+import msvcrt
 import argparse
 import json
 import os
@@ -30,9 +30,7 @@ JOBS = (
 def atomic(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    temp = path.with_name(
-        path.name + "." + uuid.uuid4().hex + ".tmp"
-    )
+    temp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
 
     try:
         temp.write_text(
@@ -65,10 +63,7 @@ def batch():
 
     BASE.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(
-        prefix="eth-research-"
-    ) as tmp:
-
+    with tempfile.TemporaryDirectory(prefix="eth-research-") as tmp:
         p = Path(tmp)
 
         shutil.copytree(
@@ -84,17 +79,11 @@ def batch():
 
         import yaml
 
-        cfg = yaml.safe_load(
-            (p / "config.yaml").read_text()
-        )
+        cfg = yaml.safe_load((p / "config.yaml").read_text())
 
-        cfg["database"]["path"] = str(
-            (ROOT / cfg["database"]["path"]).resolve()
-        )
+        cfg["database"]["path"] = str((ROOT / cfg["database"]["path"]).resolve())
 
-        (p / "config.yaml").write_text(
-            yaml.safe_dump(cfg)
-        )
+        (p / "config.yaml").write_text(yaml.safe_dump(cfg))
 
         h = p / "data/live/predictions"
         h.mkdir(parents=True)
@@ -111,11 +100,7 @@ def batch():
         previous = BASE
 
         if pointer.exists():
-            previous = (
-                BASE
-                / "batches"
-                / json.loads(pointer.read_text())["batch"]
-            )
+            previous = BASE / "batches" / json.loads(pointer.read_text())["batch"]
 
         if (previous / "settlements.json").exists():
             shutil.copy2(
@@ -135,11 +120,7 @@ def batch():
 
         reports, errors = load_research(out)
 
-        issues = (
-            validate_reports(reports)
-            if not errors
-            else []
-        )
+        issues = validate_reports(reports) if not errors else []
 
         if errors or issues:
             raise RuntimeError(str((errors, issues)))
@@ -167,26 +148,16 @@ def shadow_batch(source=None, db=None, base=None):
 
     base = base or SHADOW
 
-    source = (
-        source
-        or ROOT / "data/live/shadow/decisions.jsonl"
-    )
+    source = source or ROOT / "data/live/shadow/decisions.jsonl"
 
     if db is None:
         import yaml
 
-        cfg = yaml.safe_load(
-            (ROOT / "config.yaml").read_text()
-        )
+        cfg = yaml.safe_load((ROOT / "config.yaml").read_text())
 
-        db = (
-            ROOT / cfg["database"]["path"]
-        ).resolve()
+        db = (ROOT / cfg["database"]["path"]).resolve()
 
-    with tempfile.TemporaryDirectory(
-        prefix="eth-shadow-"
-    ) as tmp:
-
+    with tempfile.TemporaryDirectory(prefix="eth-shadow-") as tmp:
         p = Path(tmp)
         captured = p / "decisions.jsonl"
         out = p / "reports"
@@ -196,7 +167,7 @@ def shadow_batch(source=None, db=None, base=None):
 
             # Defer incomplete records until the next cycle.
             if data and not data.endswith(b"\n"):
-                data = data[:data.rfind(b"\n") + 1]
+                data = data[: data.rfind(b"\n") + 1]
 
             captured.write_bytes(data)
 
@@ -210,9 +181,7 @@ def shadow_batch(source=None, db=None, base=None):
             "conflicting_duplicates",
         ):
             if a[key] != r[key]:
-                raise RuntimeError(
-                    "Shadow report mismatch: " + key
-                )
+                raise RuntimeError("Shadow report mismatch: " + key)
 
         name = uuid.uuid4().hex
         dest = base / "batches" / name
@@ -332,45 +301,63 @@ def main():
             atomic(p, {"batch": "one"})
             atomic(p, {"batch": "two"})
 
-            assert (
-                json.loads(p.read_text())["batch"]
-                == "two"
-            )
+            assert json.loads(p.read_text())["batch"] == "two"
 
         print("PASS: atomic pointer publication")
         return
 
     if a.shadow_interval < 30:
-        parser.error(
-            "shadow interval must be at least 30 seconds"
-        )
+        parser.error("shadow interval must be at least 30 seconds")
 
     if a.interval < 60:
-        parser.error(
-            "interval must be at least 60 seconds"
-        )
+        parser.error("interval must be at least 60 seconds")
 
     BASE.mkdir(parents=True, exist_ok=True)
 
     lock = BASE / "coordinator.lock"
 
-    fd = os.open(
-        lock,
-        os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-    )
+    # WINDOWS MANAGED RESEARCH LOCK
+
+    lock_handle = open(lock, "a+b")
+
+    try:
+        lock_handle.seek(0, os.SEEK_END)
+
+        if lock_handle.tell() == 0:
+            lock_handle.write(b"0")
+            lock_handle.flush()
+
+        lock_handle.seek(0)
+
+        msvcrt.locking(
+            lock_handle.fileno(),
+            msvcrt.LK_NBLCK,
+            1,
+        )
+
+    except OSError as exc:
+        lock_handle.close()
+
+        print(
+            "Research coordinator lock unavailable:",
+            exc,
+            file=sys.stderr,
+        )
+
+        raise SystemExit(1)
 
     stop = threading.Event()
     worker = None
 
     try:
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
+        print(
+            "PASS: Research coordinator lock acquired",
+            flush=True,
+        )
 
         if a.once:
             if not shadow_cycle():
-                raise RuntimeError(
-                    "Shadow batch failed"
-                )
+                raise RuntimeError("Shadow batch failed")
 
         else:
             worker = threading.Thread(
@@ -437,7 +424,22 @@ def main():
         if worker is not None:
             worker.join()
 
-        lock.unlink(missing_ok=True)
+        try:
+            lock_handle.seek(0)
+
+            msvcrt.locking(
+                lock_handle.fileno(),
+                msvcrt.LK_UNLCK,
+                1,
+            )
+
+        finally:
+            lock_handle.close()
+
+        print(
+            "PASS: Research coordinator lock released",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

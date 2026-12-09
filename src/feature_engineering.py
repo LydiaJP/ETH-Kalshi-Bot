@@ -193,9 +193,9 @@ class FeatureEngineering:
                     minutes=timeframe
                 )
             )
-        
+
         dataset = dataset.copy()
-        
+
         # Initial experiment:
         # Predict direction over the next 15 minutes.
         future_index = (
