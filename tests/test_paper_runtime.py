@@ -194,3 +194,32 @@ def test_prediction_history_retains_existing_column_order(tmp_path):
     assert list(saved.columns) == ["decision_time", "ticker"]
     assert list(saved.ticker) == ["KXETH15M-OLD", TICKER]
     assert not (tmp_path / "prediction_status.json").exists()
+
+
+def test_dashboard_settings_and_funding_preserve_losses(setup):
+    from src.paper_trader import adjust_paper_cash
+
+    trader, control, market, now, _ = setup
+    control.update("PAPER_START")
+    assert trader.cycle(prediction())["status"] == "PAPER_BUY"
+    with pytest.raises(RuntimeError, match="Pause"):
+        adjust_paper_cash(control, trader.ledger.path, 50, control.status()["updated_at"])
+    control.update("PAUSE")
+    with pytest.raises(RuntimeError, match="position"):
+        adjust_paper_cash(control, trader.ledger.path, 50, control.status()["updated_at"])
+    market.state, market.outcome = "settled", "NO"
+    now[0] = START + timedelta(minutes=16)
+    closed = trader.cycle()
+    revision = control.status()["updated_at"]
+    adjust_paper_cash(control, trader.ledger.path, 50, revision)
+    assert adjust_paper_cash(control, trader.ledger.path, 50, revision) == 0
+    control.configure_paper({"max_allocation": ".05", "daily_loss": "1"}, expected_updated_at=revision)
+    report = trader.cycle()
+    assert D(report["available_cash"]) == 50
+    assert report["realized_pnl"] == closed["realized_pnl"]
+    assert report["cumulative_losses"] == closed["cumulative_losses"]
+    assert D(report["net_funding"]) < 0
+    assert report["history"][0]["event_type"] == "PAPER_FUNDING"
+    assert report["settings"]["max_allocation"] == "0.05"
+    assert not control.status()["enabled"]
+    assert trader.ledger.reconcile(ACCOUNT)["reconciled"]

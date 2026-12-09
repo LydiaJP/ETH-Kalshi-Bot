@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from decimal import Decimal
 
@@ -66,6 +67,13 @@ class TradingControl:
             """)
             connection.execute("INSERT OR IGNORE INTO application_mode VALUES (1, 'paper')")
             connection.execute("""
+                CREATE TABLE IF NOT EXISTS paper_overrides (
+                    id INTEGER PRIMARY KEY CHECK(id = 1),
+                    settings TEXT NOT NULL
+                )
+            """)
+            connection.execute("INSERT OR IGNORE INTO paper_overrides VALUES (1, '{}')")
+            connection.execute("""
                 CREATE TABLE IF NOT EXISTS demo_risk_settings (
                     id INTEGER PRIMARY KEY CHECK(id = 1),
                     allocation TEXT NOT NULL,
@@ -105,6 +113,9 @@ class TradingControl:
                 "selected_mode": connection.execute(
                     "SELECT mode FROM application_mode WHERE id = 1"
                 ).fetchone()["mode"],
+                "paper_overrides": json.loads(connection.execute(
+                    "SELECT settings FROM paper_overrides WHERE id = 1"
+                ).fetchone()["settings"]),
                 "demo_risk": dict(connection.execute(
                     "SELECT allocation, minimum_edge FROM demo_risk_settings WHERE id = 1"
                 ).fetchone()),
@@ -197,6 +208,30 @@ class TradingControl:
             )
 
         return self.status()
+
+    def configure_paper(self, values, *, expected_updated_at):
+        from src.paper_trader import PAPER_EDITABLE, paper_settings
+
+        if not values or not values.keys() <= PAPER_EDITABLE:
+            raise ValueError("Unsupported Paper setting")
+        valid = paper_settings({"paper_trading": values})
+        with self.transaction() as db:
+            self.require_paper(db, expected_updated_at)
+            previous = json.loads(db.execute("SELECT settings FROM paper_overrides").fetchone()[0])
+            previous.update({key: str(valid[key]) for key in values})
+            db.execute("UPDATE paper_overrides SET settings=?", (json.dumps(previous),))
+            now = self.now()
+            db.execute("UPDATE trading_control SET enabled=0, updated_at=? WHERE id=1", (now,))
+            db.execute("INSERT INTO control_history(action, timestamp) VALUES ('PAPER_SETTINGS', ?)", (now,))
+
+    @staticmethod
+    def require_paper(db, revision, *, paused=False):
+        mode = db.execute("SELECT mode FROM application_mode WHERE id=1").fetchone()[0]
+        state = db.execute("SELECT enabled, updated_at FROM trading_control WHERE id=1").fetchone()
+        if mode != "paper" or state["updated_at"] != revision:
+            raise RuntimeError("Paper controls changed. Refresh and try again.")
+        if paused and state["enabled"]:
+            raise RuntimeError("Pause Paper before updating the balance.")
 
     def configure_demo_risk(self, allocation, minimum_edge):
         allocation, minimum_edge = Decimal(str(allocation)), Decimal(str(minimum_edge))

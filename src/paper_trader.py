@@ -23,6 +23,19 @@ DEFAULTS = {
     "max_open_positions": D(1),
 }
 
+PAPER_EDITABLE = DEFAULTS.keys() - {"starting_balance", "max_open_positions"}
+
+
+def adjust_paper_cash(control, ledger_path, target, revision):
+    if not ledger_path.is_file():
+        raise RuntimeError("The Paper worker needs to initialize its account first.")
+    ledger = FractionalTransactions(ledger_path)
+    with control.transaction() as db:
+        control.require_paper(db, revision, paused=True)
+        if not ledger.reconcile(ACCOUNT)["reconciled"]:
+            raise RuntimeError("Paper ledger must reconcile before adjusting cash.")
+        return ledger.adjust_simulated_cash(ACCOUNT, target)
+
 
 def paper_settings(config):
     supplied = config.get("paper_trading", {})
@@ -66,7 +79,11 @@ class PaperTrader:
                 LEFT JOIN fractional_positions p ON l.position_id=p.position_id
                 WHERE l.account_id=? ORDER BY l.rowid DESC
             """, (ACCOUNT,)).fetchall()
-        return [dict(row) for row in positions], [dict(row) for row in history]
+        events = [dict(row) for row in history]
+        for event in events:
+            if event["event_id"].startswith("funding:"):
+                event["event_type"] = "PAPER_FUNDING"
+        return [dict(row) for row in positions], events
 
     def market(self, ticker):
         if not SERIES.fullmatch(ticker):
@@ -114,6 +131,9 @@ class PaperTrader:
     def cycle(self, prediction=None, *, legacy_open=False):
         decision = {}
         try:
+            state = self.control.status()
+            if state["paper_overrides"]:
+                self.settings = paper_settings({"paper_trading": {**self.settings, **state["paper_overrides"]}})
             audit = self.ledger.reconcile(ACCOUNT)
             positions, history = self.read_account()
             if not audit["reconciled"]:
@@ -123,13 +143,12 @@ class PaperTrader:
             elif legacy_open:
                 reason = "AWAITING_LEGACY_PAPER_SETTLEMENT"
             else:
-                reason, decision = self.enter(prediction, audit, history)
+                reason, decision = self.enter(prediction, audit, history, state)
         except (KeyError, ValueError, ArithmeticError, TypeError, RuntimeError, OSError) as error:
             reason = str(error) if isinstance(error, (ValueError, RuntimeError)) and str(error).isupper() else type(error).__name__
         return self.publish(reason, decision)
 
-    def enter(self, prediction, audit, history):
-        state = self.control.status()
+    def enter(self, prediction, audit, history, state):
         if state["emergency_stop"] or state["last_action"] != "PAPER_START" or not state["enabled"]:
             return "PAPER_PAUSED", {}
         if not prediction or not current_prediction(prediction, self.now()):
@@ -237,6 +256,8 @@ class PaperTrader:
             "unrealized_pnl": decision.get("unrealized") if positions else "0",
             "fees": str(sum((D(row["fee"]) for row in history), D(0))),
             "daily_losses": str(daily), "cumulative_losses": str(cumulative),
+            "net_funding": str(sum((D(row["cash_change"]) for row in history
+                                    if row["event_type"] == "PAPER_FUNDING"), D(0))),
             "positions": positions, "history": history[:100], "live_trading_enabled": False,
             "settings": {key: str(value) for key, value in self.settings.items()},
             "milestone_reached": cash >= self.settings["milestone"],

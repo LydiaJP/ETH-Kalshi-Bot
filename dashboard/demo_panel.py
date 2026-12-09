@@ -5,8 +5,10 @@ from decimal import Decimal
 from pathlib import Path
 
 import streamlit as st
+import yaml
 
 from src.demo_policy import BALANCE_MILESTONE, MAX_ALLOCATION, MIN_EDGE
+from src.paper_trader import DEFAULTS, adjust_paper_cash, paper_settings
 from src.reliable_io import read_json
 from src.trading_control import TradingControl
 
@@ -142,6 +144,8 @@ def render_paper_account(root=ROOT, *, history_only=False):
         col.metric(name, money(status.get(key)))
     if status.get("status"):
         st.caption(status["status"].replace("_", " "))
+    if status.get("net_funding") is not None:
+        st.caption(f"Net simulated funding {money(status['net_funding'])}")
     if status.get("milestone_reached"):
         st.success("Paper cash milestone reached.")
     prediction = load_status(root / "data" / "live" / "predictions" / "prediction_status.json")
@@ -162,6 +166,53 @@ def render_paper_account(root=ROOT, *, history_only=False):
     st.dataframe(status.get("positions", []), hide_index=True)
     st.markdown("**Paper trade history**")
     st.dataframe(status.get("history", []), hide_index=True)
+
+
+def render_paper_settings(control, state, allowed):
+    with (ROOT / "config.yaml").open(encoding="utf-8") as source:
+        config = yaml.safe_load(source)
+    settings = {**paper_settings(config), **state["paper_overrides"]}
+    with st.expander("Paper settings and balance"):
+        st.caption("Saving risk settings pauses new entries. Click Start / Resume when ready.")
+        with st.form("paper_risk_form"):
+            values = {}
+            fields = (
+                ("max_allocation", "Maximum allocation (%)", 0.01, float(DEFAULTS["max_allocation"] * 100), 100),
+                ("minimum_edge", "Minimum net edge (%)", float(MIN_EDGE * 100), 100.0, 100),
+                ("stop_loss", "Stop-loss trigger (%)", 0.01, float(DEFAULTS["stop_loss"] * 100), 100),
+                ("daily_loss", "Daily loss limit ($)", 0.01, float(DEFAULTS["daily_loss"]), 1),
+                ("cumulative_loss", "Cumulative loss limit ($)", 0.01, float(DEFAULTS["cumulative_loss"]), 1),
+                ("milestone", "Balance milestone ($)", 0.01, None, 1),
+            )
+            for key, label, low, high, scale in fields:
+                saved = float(Decimal(settings[key]) * scale)
+                value = st.number_input(label, min_value=min(low, saved), max_value=high,
+                                        value=saved,
+                                        step=0.01, format="%.2f", disabled=not allowed)
+                values[key] = Decimal(str(value)) / scale
+            if st.form_submit_button("Save Paper settings and pause", disabled=not allowed):
+                try:
+                    control.configure_paper(values, expected_updated_at=state["updated_at"])
+                except (ValueError, ArithmeticError, RuntimeError) as error:
+                    st.error(str(error))
+                else:
+                    st.rerun()
+        st.caption("Balance adjustments require paused Paper trading and a closed position. Trading P&L and losses stay on the ledger.")
+        with st.form("paper_balance_form"):
+            target = st.number_input("New available Paper cash ($)", min_value=0.0,
+                                     value=None, step=0.01, format="%.2f",
+                                     disabled=not allowed or state["enabled"])
+            if st.form_submit_button("Update simulated balance", disabled=not allowed or state["enabled"]):
+                if target is None:
+                    st.error("Enter a target Paper balance.")
+                else:
+                    try:
+                        adjust_paper_cash(control, ROOT / "data/live/paper/ledger.db",
+                                          target, state["updated_at"])
+                    except (ValueError, ArithmeticError, RuntimeError) as error:
+                        st.error(str(error))
+                    else:
+                        st.success("Paper cash updated. The worker will refresh the displayed balance.")
 
 
 def render_demo_panel():
@@ -226,6 +277,7 @@ def render_demo_panel():
     st.caption("Pause keeps protective exits active. Emergency Stop blocks new submissions and reports open positions.")
 
     if mode == "paper":
+        render_paper_settings(control, state, allowed)
         render_paper_account()
         with st.expander("Production readiness"):
             st.info("Production is locked. Optional read-only account sync can run with -ProductionReadOnly.")

@@ -1,4 +1,5 @@
 import sqlite3
+from uuid import uuid4
 from contextlib import contextmanager, closing
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
@@ -174,6 +175,26 @@ class FractionalTransactions(FractionalAccounting):
             )
 
             return True
+
+    def adjust_simulated_cash(self, account_id, target):
+        target = self.number(target)
+        if target < 0 or target != target.quantize(Decimal("0.01")):
+            raise ValueError("Enter a nonnegative Paper balance with up to two decimal places.")
+        with self.transaction() as db:
+            account = self.account(db, account_id)
+            if db.execute(
+                "SELECT 1 FROM fractional_positions WHERE account_id=? AND status='OPEN'", (account_id,)
+            ).fetchone():
+                raise RuntimeError("Close or settle the Paper position before adjusting cash.")
+            change = target - self.number(account["available_cash"])
+            if change:
+                db.execute("UPDATE fractional_accounts SET available_cash=?, updated_at=? WHERE account_id=?",
+                           (str(target), self.now(), account_id))
+                # The existing journal stores funding as balance events. The event ID distinguishes
+                # adjustments from the original seed without migrating old ledgers.
+                self.ledger(db, f"funding:{uuid4().hex}", account_id, None, "INITIAL_BALANCE",
+                            Decimal(0), change, Decimal(0), target, Decimal(0))
+            return change
 
     def purchase(
         self,
@@ -455,11 +476,14 @@ class FractionalTransactions(FractionalAccounting):
 
             cash = Decimal(0)
             profit = Decimal(0)
+            funding = Decimal(0)
             errors = []
 
             for row in ledger:
                 cash += self.number(row["cash_change"])
                 profit += self.number(row["realized_profit"])
+                if row["event_type"] == "INITIAL_BALANCE" and row["event_id"].startswith("funding:"):
+                    funding += self.number(row["cash_change"])
 
                 if cash != self.number(row["balance_after"]):
                     errors.append("Ledger balance mismatch")
@@ -499,7 +523,7 @@ class FractionalTransactions(FractionalAccounting):
 
             starting = self.number(account["starting_cash"])
 
-            if cash + basis != starting + profit:
+            if cash + basis != starting + funding + profit:
                 errors.append("Accounting identity mismatch")
 
             if cash < 0:
