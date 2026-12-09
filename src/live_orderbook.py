@@ -1,12 +1,8 @@
-
 from decimal import Decimal
 from datetime import datetime, timezone
 
 
 class LiveOrderBook:
-
-    MAX_AGE_SECONDS = 2.0
-
     def __init__(self, ticker):
         self.ticker = ticker
         self.reset()
@@ -83,64 +79,39 @@ class LiveOrderBook:
                 raise ValueError("Invalid sequence.")
 
             if kind == "orderbook_snapshot":
-
                 self.ready = False
 
-                self.yes = self.parse_levels(
-                    data["yes_dollars_fp"]
-                )
+                self.yes = self.parse_levels(data["yes_dollars_fp"])
 
-                self.no = self.parse_levels(
-                    data["no_dollars_fp"]
-                )
+                self.no = self.parse_levels(data["no_dollars_fp"])
 
                 self.sid = sid
 
             else:
-
                 if not self.ready:
-                    raise RuntimeError(
-                        "Snapshot required."
-                    )
+                    raise RuntimeError("Snapshot required.")
 
                 if sid != self.sid:
-                    raise RuntimeError(
-                        "Subscription mismatch."
-                    )
+                    raise RuntimeError("Subscription mismatch.")
 
                 if sequence != self.sequence + 1:
-                    raise RuntimeError(
-                        "Order book sequence gap."
-                    )
+                    raise RuntimeError("Order book sequence gap.")
 
                 side = data["side"]
 
                 if side not in ("yes", "no"):
                     raise ValueError("Invalid side.")
 
-                book = (
-                    self.yes
-                    if side == "yes"
-                    else self.no
-                )
+                book = self.yes if side == "yes" else self.no
 
-                price = self.price(
-                    data["price_dollars"]
-                )
+                price = self.price(data["price_dollars"])
 
-                delta = self.decimal(
-                    data["delta_fp"]
-                )
+                delta = self.decimal(data["delta_fp"])
 
-                quantity = (
-                    book.get(price, Decimal("0"))
-                    + delta
-                )
+                quantity = book.get(price, Decimal("0")) + delta
 
                 if quantity < 0:
-                    raise ValueError(
-                        "Negative resulting liquidity."
-                    )
+                    raise ValueError("Negative resulting liquidity.")
 
                 if quantity == 0:
                     book.pop(price, None)
@@ -151,9 +122,7 @@ class LiveOrderBook:
 
             self.sequence = sequence
 
-            self.updated_at = datetime.now(
-                timezone.utc
-            )
+            self.updated_at = datetime.now(timezone.utc)
 
             self.ready = True
 
@@ -167,74 +136,41 @@ class LiveOrderBook:
 
         now = datetime.now(timezone.utc)
 
-        age = (
-            (now - self.updated_at).total_seconds()
-            if self.updated_at else None
-        )
+        age = (now - self.updated_at).total_seconds() if self.updated_at else None
 
         yes_bid = max(self.yes, default=None)
         no_bid = max(self.no, default=None)
 
-        yes_ask = (
-            Decimal("1") - no_bid
-            if no_bid is not None else None
-        )
+        yes_ask = Decimal("1") - no_bid if no_bid is not None else None
 
-        no_ask = (
-            Decimal("1") - yes_bid
-            if yes_bid is not None else None
-        )
+        no_ask = Decimal("1") - yes_bid if yes_bid is not None else None
 
         spread = (
-            yes_ask - yes_bid
-            if yes_ask is not None
-            and yes_bid is not None
-            else None
+            yes_ask - yes_bid if yes_ask is not None and yes_bid is not None else None
         )
 
-        yes_levels = sorted(
-            self.yes.items(), reverse=True
-        )
+        yes_levels = sorted(self.yes.items(), reverse=True)
 
-        no_levels = sorted(
-            self.no.items(), reverse=True
-        )
+        no_levels = sorted(self.no.items(), reverse=True)
 
-        yes_depth = sum(
-            q for _, q in yes_levels[:10]
-        )
+        yes_depth = sum(q for _, q in yes_levels[:10])
 
-        no_depth = sum(
-            q for _, q in no_levels[:10]
-        )
+        no_depth = sum(q for _, q in no_levels[:10])
 
         total = yes_depth + no_depth
 
-        imbalance = (
-            (yes_depth - no_depth) / total
-            if total else None
-        )
+        imbalance = (yes_depth - no_depth) / total if total else None
 
         def number(value):
-            return (
-                float(value)
-                if value is not None else None
-            )
+            return float(value) if value is not None else None
 
         return {
             "ticker": self.ticker,
             "ready": self.ready,
             "sequence": self.sequence,
-            "updated_at": (
-                self.updated_at.isoformat()
-                if self.updated_at else None
-            ),
+            "updated_at": (self.updated_at.isoformat() if self.updated_at else None),
             "age_seconds": age,
-            "fresh": (
-                self.ready
-                and age is not None
-                and 0 <= age <= self.MAX_AGE_SECONDS
-            ),
+            "fresh": (self.ready and age is not None and age <= 5),
             "yes_bid": number(yes_bid),
             "yes_ask": number(yes_ask),
             "no_bid": number(no_bid),
@@ -243,14 +179,8 @@ class LiveOrderBook:
             "yes_depth_10": number(yes_depth),
             "no_depth_10": number(no_depth),
             "imbalance": number(imbalance),
-            "yes_levels": [
-                [str(p), str(q)]
-                for p, q in yes_levels
-            ],
-            "no_levels": [
-                [str(p), str(q)]
-                for p, q in no_levels
-            ],
+            "yes_levels": [[str(p), str(q)] for p, q in yes_levels],
+            "no_levels": [[str(p), str(q)] for p, q in no_levels],
             "live_trading_enabled": False,
         }
 
@@ -293,9 +223,7 @@ def self_test():
     assert summary["spread"] == 0.01
     print("PASS: Spread calculation")
 
-    assert book.yes[Decimal("0.45")] == Decimal(
-        "100.25"
-    )
+    assert book.yes[Decimal("0.45")] == Decimal("100.25")
     print("PASS: Fractional liquidity preserved")
 
     delta = {
@@ -312,9 +240,7 @@ def self_test():
 
     book.apply(delta)
 
-    assert book.yes[Decimal("0.46")] == Decimal(
-        "40.25"
-    )
+    assert book.yes[Decimal("0.46")] == Decimal("40.25")
 
     print("PASS: Incremental quantity update")
 

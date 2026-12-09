@@ -7,6 +7,8 @@ from pathlib import Path
 import pandas as pd
 import yaml
 
+from src.prediction_freshness import current_prediction
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
@@ -21,7 +23,7 @@ MODEL_COLUMNS = {
     "ETH Only": "probability_eth_only",
     "Kalshi Only": "probability_kalshi_only",
     "Combined": "probability_combined",
-    "Market Correction": "probability_market_correction"
+    "Market Correction": "probability_market_correction",
 }
 
 
@@ -29,14 +31,10 @@ MODEL_COLUMNS = {
 # 1. CONFIGURATION
 # =========================================
 
+
 def load_config():
 
-    with open(
-        ROOT / "config.yaml",
-        "r",
-        encoding="utf-8"
-    ) as file:
-
+    with open(ROOT / "config.yaml", "r", encoding="utf-8") as file:
         return yaml.safe_load(file)
 
 
@@ -56,6 +54,7 @@ def utc_now():
 # 2. SAFE FILE READERS
 # =========================================
 
+
 def read_json(path):
 
     path = Path(path)
@@ -64,20 +63,10 @@ def read_json(path):
         return {}
 
     try:
-
-        with open(
-            path,
-            "r",
-            encoding="utf-8"
-        ) as file:
-
+        with open(path, "r", encoding="utf-8") as file:
             return json.load(file)
 
-    except (
-        OSError,
-        json.JSONDecodeError
-    ):
-
+    except (OSError, json.JSONDecodeError):
         return {}
 
 
@@ -89,15 +78,9 @@ def read_csv(path):
         return pd.DataFrame()
 
     try:
-
         return pd.read_csv(path)
 
-    except (
-        OSError,
-        pd.errors.EmptyDataError,
-        pd.errors.ParserError
-    ):
-
+    except (OSError, pd.errors.EmptyDataError, pd.errors.ParserError):
         return pd.DataFrame()
 
 
@@ -107,20 +90,16 @@ def timestamp_age(value):
         return None
 
     try:
-
         timestamp = pd.Timestamp(value)
 
         if timestamp.tzinfo is None:
             return None
 
-        age = (
-            utc_now() - timestamp
-        ).total_seconds()
+        age = (utc_now() - timestamp).total_seconds()
 
         return age if age >= 0 else None
 
     except (ValueError, TypeError):
-
         return None
 
 
@@ -128,112 +107,92 @@ def timestamp_age(value):
 # 3. READ-ONLY DATABASE CONNECTION
 # =========================================
 
-@contextmanager
-def connect_database():
 
-    path = database_path().resolve()
+@contextmanager
+def connect_database(path=None):
+
+    path = Path(path or database_path()).resolve()
 
     if not path.exists():
+        raise FileNotFoundError(f"Trading database not found: {path}")
 
-        raise FileNotFoundError(
-            f"Trading database not found: {path}"
-        )
-
-    connection = sqlite3.connect(
-        path.as_uri() + "?mode=ro",
-        uri=True,
-        timeout=5
-    )
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)
 
     connection.row_factory = sqlite3.Row
 
-    connection.execute(
-        "PRAGMA query_only = ON"
-    )
+    connection.execute("PRAGMA query_only = ON")
 
-    connection.execute(
-        "PRAGMA busy_timeout = 5000"
-    )
+    connection.execute("PRAGMA busy_timeout = 5000")
 
     try:
-
         yield connection
 
     finally:
-
         connection.close()
+
+
+def portfolio_query(sql, params=()):
+    frames = []
+    for label, path in [
+        ("B1-B3", database_path()),
+        ("B4", DATA / "adaptive_ai.db"),
+        ("B5", DATA / "capital_ai.db"),
+    ]:
+        if not path.exists():
+            continue
+        with connect_database(path) as connection:
+            frame = pd.read_sql_query(sql, connection, params=params)
+        frame["portfolio_source"] = label
+        frames.append(frame)
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
 def query(sql, params=()):
 
     with connect_database() as connection:
-
-        return pd.read_sql_query(
-            sql,
-            connection,
-            params=params
-        )
+        return pd.read_sql_query(sql, connection, params=params)
 
 
 # =========================================
 # 4. BOT AND COMPONENT STATUS
 # =========================================
 
+
 def load_bot_status():
 
-    return read_json(
-        LIVE / "bot" / "bot_status.json"
-    )
+    return read_json(LIVE / "bot" / "bot_status.json")
 
 
 def load_system_status():
 
     paths = {
-        "Coordinator":
-            LIVE / "bot" / "bot_status.json",
-
-        "ETH Candle Buffer":
-            LIVE / "candles" / "buffer_status.json",
-
-        "Kalshi Market Buffer":
-            LIVE / "kalshi" / "buffer_status.json",
-
-        "Feature Engineering":
-            LIVE / "features" / "feature_status.json",
-
-        "Prediction Engine":
-            LIVE / "predictions" / "prediction_status.json",
-
-        "Paper Execution":
-            LIVE / "execution" / "execution_status.json"
+        "Coordinator": LIVE / "bot" / "bot_status.json",
+        "ETH Candle Buffer": LIVE / "candles" / "buffer_status.json",
+        "Kalshi Market Buffer": LIVE / "kalshi" / "buffer_status.json",
+        "Feature Engineering": LIVE / "features" / "feature_status.json",
+        "Prediction Engine": LIVE / "predictions" / "prediction_status.json",
+        "Paper Execution": LIVE / "paper" / "status.json",
+        "Public Market Monitor": LIVE / "research" / "market_status.json",
     }
 
     rows = []
 
     for name, path in paths.items():
-
         status = read_json(path)
 
-        age = timestamp_age(
-            status.get("timestamp")
-        )
+        age = timestamp_age(status.get("timestamp"))
 
-        rows.append({
-            "Component": name,
-                        "Status": status.get(
-                "status",
-                "READY"
-                if status.get("ready") is True
-                else "UNAVAILABLE"
-            ),
-            "Ready": status.get("ready", False),
-            "Age (seconds)": (
-                round(age, 1)
-                if age is not None
-                else None
-            ),
-            "File available": path.exists()
-        })
+        rows.append(
+            {
+                "Component": name,
+                "Status": status.get(
+                    "status", "READY" if status.get("ready") is True else "UNAVAILABLE"
+                ),
+                "Ready": status.get("ready", False),
+                "Age (seconds)": (round(age, 1) if age is not None else None),
+                "File available": path.exists(),
+            }
+        )
 
     return pd.DataFrame(rows)
 
@@ -242,9 +201,7 @@ def bot_is_running():
 
     status = load_bot_status()
 
-    age = timestamp_age(
-        status.get("timestamp")
-    )
+    age = timestamp_age(status.get("timestamp"))
 
     return (
         status.get("running") is True
@@ -258,47 +215,31 @@ def bot_is_running():
 # 5. LIVE PREDICTIONS
 # =========================================
 
+
 def load_latest_prediction():
 
-    prediction = read_json(
-        LIVE
-        / "predictions"
-        / "latest_prediction.json"
-    )
+    prediction = read_json(LIVE / "predictions" / "latest_prediction.json")
 
     if not prediction:
         return {}
 
-    age = timestamp_age(
-        prediction.get("decision_time")
-    )
+    age = timestamp_age(prediction.get("decision_time"))
 
     prediction["age_seconds"] = age
 
     try:
+        end = pd.Timestamp(prediction["contract_end"])
 
-        end = pd.Timestamp(
-            prediction["contract_end"]
-        )
-
-        prediction["seconds_remaining"] = max(
-            0,
-            (end - utc_now()).total_seconds()
-        )
+        prediction["seconds_remaining"] = max(0, (end - utc_now()).total_seconds())
 
     except (KeyError, ValueError, TypeError):
-
         prediction["seconds_remaining"] = 0
 
-    prediction["is_current"] = (
-        bot_is_running()
-        and prediction.get("ready") is True
-        and prediction.get(
-            "prediction_parity_passed"
-        ) is True
-        and age is not None
-        and age <= 30
-        and prediction["seconds_remaining"] > 0
+    status = read_json(LIVE / "predictions" / "prediction_status.json") or {}
+    prediction["is_current"] = bool(
+        bot_is_running() and status.get("ready") is True
+        and all(status.get(key) == prediction.get(key) for key in ("ticker", "decision_time", "timestamp"))
+        and current_prediction(prediction, utc_now())
     )
 
     return prediction
@@ -306,11 +247,7 @@ def load_latest_prediction():
 
 def load_prediction_history(limit=500):
 
-    dataframe = read_csv(
-        LIVE
-        / "predictions"
-        / "prediction_history.csv"
-    )
+    dataframe = read_csv(LIVE / "predictions" / "prediction_history.csv")
 
     if dataframe.empty:
         return dataframe
@@ -319,28 +256,17 @@ def load_prediction_history(limit=500):
         return pd.DataFrame()
 
     dataframe["decision_time"] = pd.to_datetime(
-        dataframe["decision_time"],
-        utc=True,
-        errors="coerce"
+        dataframe["decision_time"], utc=True, errors="coerce"
     )
 
-    dataframe = dataframe.dropna(
-        subset=["decision_time"]
-    )
+    dataframe = dataframe.dropna(subset=["decision_time"])
 
     if "ticker" in dataframe.columns:
-
         dataframe = dataframe.drop_duplicates(
-            subset=["ticker", "decision_time"],
-            keep="last"
+            subset=["ticker", "decision_time"], keep="last"
         )
 
-    return (
-        dataframe
-        .sort_values("decision_time")
-        .tail(limit)
-        .reset_index(drop=True)
-    )
+    return dataframe.sort_values("decision_time").tail(limit).reset_index(drop=True)
 
 
 def load_model_probabilities():
@@ -350,37 +276,29 @@ def load_model_probabilities():
     rows = []
 
     for name, column in MODEL_COLUMNS.items():
-
         probability = prediction.get(column)
 
         if probability is None:
             continue
 
         try:
-
             probability = float(probability)
 
         except (TypeError, ValueError):
-
             continue
 
         if not 0 <= probability <= 1:
             continue
 
-        rows.append({
-            "Model": name,
-            "YES": probability,
-            "NO": 1 - probability,
-            "Confidence": max(
-                probability,
-                1 - probability
-            ),
-            "Direction": (
-                "YES"
-                if probability >= 0.5
-                else "NO"
-            )
-        })
+        rows.append(
+            {
+                "Model": name,
+                "YES": probability,
+                "NO": 1 - probability,
+                "Confidence": max(probability, 1 - probability),
+                "Direction": ("YES" if probability >= 0.5 else "NO"),
+            }
+        )
 
     return pd.DataFrame(rows)
 
@@ -389,117 +307,65 @@ def load_model_probabilities():
 # 6. ETH CANDLESTICK DATA
 # =========================================
 
+
 def load_candles(timeframe=1, limit=250):
 
     if timeframe not in TIMEFRAMES:
+        raise ValueError("Unsupported candle timeframe.")
 
-        raise ValueError(
-            "Unsupported candle timeframe."
-        )
-
-    dataframe = read_csv(
-        LIVE
-        / "candles"
-        / f"ETH_{timeframe}m.csv"
-    )
+    dataframe = read_csv(LIVE / "candles" / f"ETH_{timeframe}m.csv")
 
     if dataframe.empty:
         return dataframe
 
-    dataframe.columns = [
-        str(column).strip().lower()
-        for column in dataframe.columns
-    ]
+    dataframe.columns = [str(column).strip().lower() for column in dataframe.columns]
 
     time_column = next(
         (
             column
-            for column in [
-                "timestamp",
-                "time",
-                "datetime",
-                "date",
-                "unnamed: 0"
-            ]
+            for column in ["timestamp", "time", "datetime", "date", "unnamed: 0"]
             if column in dataframe.columns
         ),
-        None
+        None,
     )
 
     if time_column is None:
         return pd.DataFrame()
 
-    dataframe = dataframe.rename(
-        columns={time_column: "timestamp"}
-    )
+    dataframe = dataframe.rename(columns={time_column: "timestamp"})
 
-    required = [
-        "timestamp",
-        "open",
-        "high",
-        "low",
-        "close",
-        "volume"
-    ]
+    required = ["timestamp", "open", "high", "low", "close", "volume"]
 
-    if not set(required).issubset(
-        dataframe.columns
-    ):
-
+    if not set(required).issubset(dataframe.columns):
         return pd.DataFrame()
 
     dataframe["timestamp"] = pd.to_datetime(
-        dataframe["timestamp"],
-        utc=True,
-        errors="coerce"
+        dataframe["timestamp"], utc=True, errors="coerce"
     )
 
     for column in required[1:]:
-
-        dataframe[column] = pd.to_numeric(
-            dataframe[column],
-            errors="coerce"
-        )
+        dataframe[column] = pd.to_numeric(dataframe[column], errors="coerce")
 
     dataframe = (
-        dataframe
-        .dropna(subset=required)
-        .drop_duplicates(
-            subset=["timestamp"],
-            keep="last"
-        )
+        dataframe.dropna(subset=required)
+        .drop_duplicates(subset=["timestamp"], keep="last")
         .sort_values("timestamp")
     )
 
     dataframe = dataframe[
-        (
-            dataframe["timestamp"]
-            + pd.Timedelta(minutes=timeframe)
-        ) <= utc_now()
+        (dataframe["timestamp"] + pd.Timedelta(minutes=timeframe)) <= utc_now()
     ]
 
-    return (
-        dataframe[required]
-        .tail(limit)
-        .reset_index(drop=True)
-    )
+    return dataframe[required].tail(limit).reset_index(drop=True)
 
 
 def load_kalshi_candles():
 
-    dataframe = read_csv(
-        LIVE / "kalshi" / "latest_candles.csv"
-    )
+    dataframe = read_csv(LIVE / "kalshi" / "latest_candles.csv")
 
-    if (
-        not dataframe.empty
-        and "timestamp" in dataframe.columns
-    ):
-
+    if not dataframe.empty and "timestamp" in dataframe.columns:
         dataframe["timestamp"] = pd.to_datetime(
-            dataframe["timestamp"],
-            utc=True,
-            errors="coerce"
+            dataframe["timestamp"], utc=True, errors="coerce"
         )
 
     return dataframe
@@ -509,9 +375,53 @@ def load_kalshi_candles():
 # 7. ACCOUNT PERFORMANCE
 # =========================================
 
+
+def load_early_exits():
+
+    columns = [
+        "trade_id",
+        "account_id",
+        "ticker",
+        "side",
+        "quantity",
+        "exit_price",
+        "gross_units",
+        "exit_fee_units",
+        "net_units",
+        "profit_units",
+        "expected_hold_value",
+        "exit_edge",
+        "reason",
+        "exited_at",
+    ]
+
+    path = DATA / "capital_ai.db"
+
+    if not path.exists():
+        return pd.DataFrame(columns=columns)
+
+    with connect_database(path) as connection:
+        exists = connection.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' AND name = 'early_exits'"
+        ).fetchone()
+
+        if exists is None:
+            return pd.DataFrame(columns=columns)
+
+        exits = pd.read_sql_query(
+            "SELECT "
+            + ", ".join(columns)
+            + " FROM early_exits ORDER BY exited_at DESC",
+            connection,
+        )
+
+    return exits
+
+
 def load_accounts():
 
-    accounts = query("""
+    accounts = portfolio_query("""
         SELECT
             a.account_id,
             a.strategy_name,
@@ -582,51 +492,50 @@ def load_accounts():
     if accounts.empty:
         return accounts
 
-    accounts["starting_balance"] = (
-        accounts["starting_units"] / MONEY_SCALE
-    )
+    accounts["starting_balance"] = accounts["starting_units"] / MONEY_SCALE
 
-    accounts["available_cash"] = (
-        accounts["cash_units"] / MONEY_SCALE
-    )
+    accounts["available_cash"] = accounts["cash_units"] / MONEY_SCALE
 
-    accounts["reserved_capital"] = (
-        accounts["reserved_units"] / MONEY_SCALE
-    )
+    accounts["reserved_capital"] = accounts["reserved_units"] / MONEY_SCALE
 
-    accounts["realized_profit"] = (
-        accounts["profit_units"] / MONEY_SCALE
-    )
+    accounts["realized_profit"] = accounts["profit_units"] / MONEY_SCALE
 
-    accounts["total_fees"] = (
-        accounts["fee_units"] / MONEY_SCALE
-    )
+    accounts["entry_fees"] = accounts["fee_units"] / MONEY_SCALE
+
+    accounts["exit_fees"] = 0.0
+    accounts["early_exits"] = 0
+    accounts["early_exit_profit"] = 0.0
+
+    exits = load_early_exits()
+
+    for account_id, group in exits.groupby("account_id"):
+        mask = accounts["account_id"].eq(account_id)
+
+        accounts.loc[mask, "exit_fees"] = group["exit_fee_units"].sum() / MONEY_SCALE
+
+        accounts.loc[mask, "early_exits"] = len(group)
+
+        accounts.loc[mask, "early_exit_profit"] = (
+            group["profit_units"].sum() / MONEY_SCALE
+        )
+
+    accounts["total_fees"] = accounts["entry_fees"] + accounts["exit_fees"]
 
     accounts["equity_at_cost"] = (
-        accounts["available_cash"]
-        + accounts["reserved_capital"]
+        accounts["available_cash"] + accounts["reserved_capital"]
     )
 
     accounts["return_pct"] = (
-        accounts["realized_profit"]
-        / accounts["starting_balance"]
-        * 100
+        accounts["realized_profit"] / accounts["starting_balance"] * 100
     )
 
-    accounts["win_rate"] = (
-        accounts["wins"]
-        / accounts["settled_trades"].replace(0, 1)
-    )
+    accounts["win_rate"] = accounts["wins"] / accounts["settled_trades"].replace(0, 1)
 
-    target = load_config()["account"][
-        "target_balance"
-    ]
+    target = load_config()["account"]["target_balance"]
 
     accounts["target_balance"] = target
 
-    accounts["target_progress"] = (
-        accounts["equity_at_cost"] / target
-    ).clip(0, 1)
+    accounts["target_progress"] = (accounts["equity_at_cost"] / target).clip(0, 1)
 
     return accounts
 
@@ -634,6 +543,7 @@ def load_accounts():
 # =========================================
 # 8. TRADES AND SIGNALS
 # =========================================
+
 
 def load_trades(account_id=None, status=None):
 
@@ -646,50 +556,75 @@ def load_trades(account_id=None, status=None):
     params = []
 
     if account_id is not None:
-
         sql += " AND account_id = ?"
         params.append(account_id)
 
     if status is not None:
-
         sql += " AND status = ?"
         params.append(status)
 
     sql += " ORDER BY opened_at DESC"
 
-    dataframe = query(sql, params)
+    dataframe = portfolio_query(sql, params)
 
-    for column in [
-        "fee",
-        "cost",
-        "payout",
-        "profit"
-    ]:
-
+    for column in ["fee", "cost", "payout", "profit"]:
         source = f"{column}_units"
 
         if source in dataframe.columns:
+            dataframe[column] = dataframe[source] / MONEY_SCALE
 
-            dataframe[column] = (
-                dataframe[source] / MONEY_SCALE
-            )
+    dataframe["entry_fee"] = dataframe["fee"]
+    dataframe["exit_fee"] = 0.0
+    dataframe["closure_type"] = "OPEN"
+
+    dataframe.loc[dataframe["status"].eq("SETTLED"), "closure_type"] = (
+        "OFFICIAL_SETTLEMENT"
+    )
+
+    dataframe.loc[dataframe["outcome"].eq("EARLY_EXIT"), "closure_type"] = "EARLY_EXIT"
+
+    exits = load_early_exits()
+
+    if not exits.empty:
+        for row in exits.to_dict("records"):
+            mask = dataframe["account_id"].eq(row["account_id"]) & dataframe[
+                "trade_id"
+            ].eq(row["trade_id"])
+
+            dataframe.loc[mask, "exit_fee"] = row["exit_fee_units"] / MONEY_SCALE
+
+    dataframe["fee"] = dataframe["entry_fee"] + dataframe["exit_fee"]
+
+    opened = pd.to_datetime(
+        dataframe["opened_at"], utc=True, errors="coerce", format="mixed"
+    )
+
+    closed = pd.to_datetime(
+        dataframe["settled_at"], utc=True, errors="coerce", format="mixed"
+    )
+
+    dataframe["holding_seconds"] = (closed - opened).dt.total_seconds()
 
     return dataframe
 
 
 def load_signals(limit=200):
 
-    return query("""
+    return portfolio_query(
+        """
         SELECT *
         FROM signals
         ORDER BY signal_time DESC
         LIMIT ?
-    """, (limit,))
+    """,
+        (limit,),
+    )
 
 
 def load_execution_attempts(limit=300):
 
-    return query("""
+    return portfolio_query(
+        """
         SELECT
             e.*,
             s.ticker,
@@ -703,40 +638,47 @@ def load_execution_attempts(limit=300):
         ORDER BY e.attempted_at DESC
 
         LIMIT ?
-    """, (limit,))
+    """,
+        (limit,),
+    )
 
 
 def load_events(limit=200):
 
-    return query("""
+    return portfolio_query(
+        """
         SELECT *
         FROM events
         ORDER BY event_id DESC
         LIMIT ?
-    """, (limit,))
+    """,
+        (limit,),
+    )
 
 
 # =========================================
 # 9. REALIZED EQUITY CURVE
 # =========================================
 
+
 def load_equity_curve(account_id):
 
-    account = query("""
+    account = portfolio_query(
+        """
         SELECT starting_units, created_at
         FROM accounts
         WHERE account_id = ?
-    """, (account_id,))
+    """,
+        (account_id,),
+    )
 
     if account.empty:
         return pd.DataFrame()
 
-    starting_balance = (
-        account.iloc[0]["starting_units"]
-        / MONEY_SCALE
-    )
+    starting_balance = account.iloc[0]["starting_units"] / MONEY_SCALE
 
-    trades = query("""
+    trades = portfolio_query(
+        """
         SELECT
             trade_id,
             settled_at,
@@ -748,58 +690,39 @@ def load_equity_curve(account_id):
           AND status = 'SETTLED'
 
         ORDER BY settled_at, trade_id
-    """, (account_id,))
+    """,
+        (account_id,),
+    )
 
-    initial = pd.DataFrame([{
-        "timestamp": pd.to_datetime(
-            account.iloc[0]["created_at"],
-            utc=True
-        ),
-        "equity": starting_balance,
-        "profit": 0.0
-    }])
+    initial = pd.DataFrame(
+        [
+            {
+                "timestamp": pd.to_datetime(account.iloc[0]["created_at"], utc=True),
+                "equity": starting_balance,
+                "profit": 0.0,
+            }
+        ]
+    )
 
     if trades.empty:
-
         curve = initial
 
     else:
+        trades["timestamp"] = pd.to_datetime(trades["settled_at"], utc=True)
 
-        trades["timestamp"] = pd.to_datetime(
-            trades["settled_at"],
-            utc=True
-        )
+        trades["profit"] = trades["profit_units"] / MONEY_SCALE
 
-        trades["profit"] = (
-            trades["profit_units"] / MONEY_SCALE
-        )
-
-        trades["equity"] = (
-            starting_balance
-            + trades["profit"].cumsum()
-        )
+        trades["equity"] = starting_balance + trades["profit"].cumsum()
 
         curve = pd.concat(
-            [
-                initial,
-                trades[
-                    ["timestamp", "equity", "profit"]
-                ]
-            ],
-            ignore_index=True
+            [initial, trades[["timestamp", "equity", "profit"]]], ignore_index=True
         )
 
     curve["peak"] = curve["equity"].cummax()
 
-    curve["drawdown"] = (
-        curve["peak"] - curve["equity"]
-    )
+    curve["drawdown"] = curve["peak"] - curve["equity"]
 
-    curve["drawdown_pct"] = (
-        curve["drawdown"]
-        / curve["peak"]
-        * 100
-    )
+    curve["drawdown_pct"] = curve["drawdown"] / curve["peak"] * 100
 
     return curve
 
@@ -808,18 +731,14 @@ def load_equity_curve(account_id):
 # 10. DATABASE HEALTH
 # =========================================
 
+
 def load_database_health():
 
     with connect_database() as connection:
-
-        integrity = connection.execute(
-            "PRAGMA quick_check"
-        ).fetchone()[0]
+        integrity = connection.execute("PRAGMA quick_check").fetchone()[0]
 
         foreign_key_errors = len(
-            connection.execute(
-                "PRAGMA foreign_key_check"
-            ).fetchall()
+            connection.execute("PRAGMA foreign_key_check").fetchall()
         )
 
         rows = connection.execute("""
@@ -851,9 +770,7 @@ def load_database_health():
         """).fetchall()
 
     reconciliation = all(
-        row["cash_units"]
-        == row["ledger_units"]
-        == row["expected_units"]
+        row["cash_units"] == row["ledger_units"] == row["expected_units"]
         for row in rows
     )
 
@@ -867,13 +784,14 @@ def load_database_health():
             and bool(rows)
             and reconciliation
         ),
-        "read_only": True
+        "read_only": True,
     }
 
 
 # =========================================
 # 11. VALIDATION
 # =========================================
+
 
 def self_test():
 
@@ -892,7 +810,7 @@ def self_test():
                 "available_cash",
                 "equity_at_cost",
                 "realized_profit",
-                "settled_trades"
+                "settled_trades",
             ]
         ].to_string(index=False)
     )
@@ -900,13 +818,9 @@ def self_test():
     print("\nCANDLESTICK DATA")
 
     for timeframe in TIMEFRAMES:
-
         candles = load_candles(timeframe)
 
-        print(
-            f"{timeframe}m: "
-            f"{len(candles)} candles loaded"
-        )
+        print(f"{timeframe}m: {len(candles)} candles loaded")
 
     prediction = load_latest_prediction()
 
@@ -923,33 +837,23 @@ def self_test():
     print("\nDATABASE RECORDS")
     print(f"Trades: {len(load_trades())}")
     print(f"Signals: {len(load_signals())}")
-    print(
-        f"Execution attempts: "
-        f"{len(load_execution_attempts())}"
-    )
+    print(f"Execution attempts: {len(load_execution_attempts())}")
 
     print("\nSYSTEM COMPONENTS")
 
-    print(
-        load_system_status().to_string(index=False)
-    )
+    print(load_system_status().to_string(index=False))
 
     health = load_database_health()
 
     print("\nDATABASE HEALTH")
 
-    print(
-        json.dumps(health, indent=2)
-    )
+    print(json.dumps(health, indent=2))
 
-    assert len(accounts) == 3
+    assert set(accounts["account_id"]) == {"B1", "B2", "B3", "B4", "B5"}
     assert health["passed"]
 
     for timeframe in TIMEFRAMES:
-
-        assert not load_candles(timeframe).empty, (
-            f"No valid {timeframe}m candles."
-        )
+        assert not load_candles(timeframe).empty, f"No valid {timeframe}m candles."
 
     assert len(models) == 6
 
@@ -959,5 +863,4 @@ def self_test():
 
 
 if __name__ == "__main__":
-
     self_test()

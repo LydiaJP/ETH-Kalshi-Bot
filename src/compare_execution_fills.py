@@ -1,4 +1,3 @@
-
 """Read-only hypothetical fill comparison. No orders or database writes."""
 
 import argparse
@@ -9,7 +8,6 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING
-from pathlib import Path
 
 from src.compare_execution import rest_asks, compare
 from src.stream_execution import (
@@ -50,9 +48,7 @@ def utc_now():
 def calculate_fee(quantity, price):
     raw = FEE_RATE * quantity * price * (ONE - price)
 
-    return (
-        raw / CENT
-    ).to_integral_value(rounding=ROUND_CEILING) * CENT
+    return (raw / CENT).to_integral_value(rounding=ROUND_CEILING) * CENT
 
 
 def affordable_quantity(budget, price):
@@ -73,10 +69,7 @@ def affordable_quantity(budget, price):
 
 
 def serialize_levels(book):
-    return json.dumps([
-        [str(price), str(quantity)]
-        for price, quantity in book[:10]
-    ])
+    return json.dumps([[str(price), str(quantity)] for price, quantity in book[:10]])
 
 
 def hypothetical_fill(book, budget, slippage):
@@ -117,11 +110,7 @@ def hypothetical_fill(book, budget, slippage):
         return result
 
     available = sum(
-        (
-            D(str(q))
-            for p, q in book[:10]
-            if D(str(p)) <= price_limit
-        ),
+        (D(str(q)) for p, q in book[:10] if D(str(p)) <= price_limit),
         D("0"),
     )
 
@@ -163,63 +152,35 @@ def compare_fills(
         slippage,
     )
 
-    both_approved = (
-        ws["approved"] and rest["approved"]
-    )
+    both_approved = ws["approved"] and rest["approved"]
 
     return {
         "budget": float(budget),
         "slippage": float(slippage),
-
         "ws_approved": ws["approved"],
         "rest_approved": rest["approved"],
-
         "ws_reason": ws["reason"],
         "rest_reason": rest["reason"],
-
         "ws_quantity": ws["quantity"],
         "rest_quantity": rest["quantity"],
-
-        "ws_requested_quantity":
-            ws["requested_quantity"],
-
-        "rest_requested_quantity":
-            rest["requested_quantity"],
-
-        "ws_available_quantity":
-            ws["available_quantity"],
-
-        "rest_available_quantity":
-            rest["available_quantity"],
-
+        "ws_requested_quantity": ws["requested_quantity"],
+        "rest_requested_quantity": rest["requested_quantity"],
+        "ws_available_quantity": ws["available_quantity"],
+        "rest_available_quantity": rest["available_quantity"],
         "ws_cost": ws["cost"],
         "rest_cost": rest["cost"],
-
         "ws_fee": ws["fee"],
         "rest_fee": rest["fee"],
-
-        "approval_agreement":
-            ws["approved"] == rest["approved"],
-
-        "quantity_agreement":
-            ws["quantity"] == rest["quantity"],
-
+        "approval_agreement": ws["approved"] == rest["approved"],
+        "quantity_agreement": ws["quantity"] == rest["quantity"],
         "both_approved": both_approved,
-
-        "ws_only_approved":
-            ws["approved"] and not rest["approved"],
-
-        "rest_only_approved":
-            rest["approved"] and not ws["approved"],
-
+        "ws_only_approved": ws["approved"] and not rest["approved"],
+        "rest_only_approved": rest["approved"] and not ws["approved"],
         "signed_cost_difference": (
-            ws["cost"] - rest["cost"]
-            if both_approved else None
+            ws["cost"] - rest["cost"] if both_approved else None
         ),
-
         "signed_quantity_difference": (
-            ws["quantity"] - rest["quantity"]
-            if both_approved else None
+            ws["quantity"] - rest["quantity"] if both_approved else None
         ),
     }
 
@@ -237,14 +198,9 @@ def enhanced_comparison(a, r, b):
 
         ref_price = D(str(reference[0][0]))
 
-        ref_levels = {
-            D(str(p)): D(str(q))
-            for p, q in reference
-        }
+        ref_levels = {D(str(p)): D(str(q)) for p, q in reference}
 
-        result[side + "_rest_levels_json"] = (
-            serialize_levels(reference)
-        )
+        result[side + "_rest_levels_json"] = serialize_levels(reference)
 
         for label, snapshot in (
             ("before", a),
@@ -255,52 +211,37 @@ def enhanced_comparison(a, r, b):
 
             ws_price = D(str(book[0][0]))
 
-            ws_levels = {
-                D(str(p)): D(str(q))
-                for p, q in book
-            }
+            ws_levels = {D(str(p)): D(str(q)) for p, q in book}
 
-            result[prefix + "_levels_json"] = (
-                serialize_levels(book)
-            )
+            result[prefix + "_levels_json"] = serialize_levels(book)
 
             result[prefix + "_ask"] = float(ws_price)
 
-            result[prefix + "_signed_price_cents"] = (
-                float((ws_price - ref_price) * 100)
-            )
+            result[prefix + "_signed_price_cents"] = float((ws_price - ref_price) * 100)
 
             common = ref_levels.keys() & ws_levels.keys()
 
-            differences = [
-                ws_levels[p] - ref_levels[p]
-                for p in common
-            ]
+            differences = [ws_levels[p] - ref_levels[p] for p in common]
 
             result[prefix + "_signed_quantity_mean"] = (
-                float(sum(differences) / len(differences))
-                if differences else None
+                float(sum(differences) / len(differences)) if differences else None
             )
 
             result[prefix + "_best_quantity_signed"] = (
-                float(
-                    ws_levels[ref_price]
-                    - ref_levels[ref_price]
-                )
-                if ref_price in ws_levels else None
+                float(ws_levels[ref_price] - ref_levels[ref_price])
+                if ref_price in ws_levels
+                else None
             )
 
-            result[prefix + "_quantity_overstatements"] = (
-                sum(v > 0 for v in differences)
+            result[prefix + "_quantity_overstatements"] = sum(
+                v > 0 for v in differences
             )
 
-            result[prefix + "_quantity_understatements"] = (
-                sum(v < 0 for v in differences)
+            result[prefix + "_quantity_understatements"] = sum(
+                v < 0 for v in differences
             )
 
-            result[prefix + "_quantity_exact"] = (
-                sum(v == 0 for v in differences)
-            )
+            result[prefix + "_quantity_exact"] = sum(v == 0 for v in differences)
 
             for budget in BUDGETS:
                 for slippage in SLIPPAGES:
@@ -328,52 +269,32 @@ def percentage(count, total):
 def summarize_fills(rows):
     total = len(rows)
 
-    both = [
-        r for r in rows
-        if r["both_approved"]
-    ]
+    both = [r for r in rows if r["both_approved"]]
 
-    costs = [
-        abs(r["signed_cost_difference"])
-        for r in both
-    ]
+    costs = [abs(r["signed_cost_difference"]) for r in both]
 
     return {
         "scenarios": total,
-
         "both_approved": len(both),
-
         "approval_agreement_pct": percentage(
             sum(r["approval_agreement"] for r in rows),
             total,
         ),
-
         "quantity_agreement_pct": percentage(
             sum(r["quantity_agreement"] for r in rows),
             total,
         ),
-
         "approved_quantity_agreement_pct": percentage(
             sum(r["quantity_agreement"] for r in both),
             len(both),
         ),
-
-        "ws_only_approved": sum(
-            r["ws_only_approved"] for r in rows
-        ),
-
-        "rest_only_approved": sum(
-            r["rest_only_approved"] for r in rows
-        ),
-
+        "ws_only_approved": sum(r["ws_only_approved"] for r in rows),
+        "rest_only_approved": sum(r["rest_only_approved"] for r in rows),
         "ws_only_approved_pct": percentage(
             sum(r["ws_only_approved"] for r in rows),
             total,
         ),
-
-        "cost_difference_stats": (
-            stats(costs) if costs else None
-        ),
+        "cost_difference_stats": (stats(costs) if costs else None),
     }
 
 
@@ -384,52 +305,36 @@ def summarize_signed_errors(rows):
         for label in ("before", "after"):
             prefix = f"{side}_{label}"
 
-            prices = [
-                r[prefix + "_signed_price_cents"]
-                for r in rows
-            ]
+            prices = [r[prefix + "_signed_price_cents"] for r in rows]
 
             quantities = [
                 r[prefix + "_best_quantity_signed"]
                 for r in rows
-                if r.get(
-                    prefix + "_best_quantity_signed"
-                ) is not None
+                if r.get(prefix + "_best_quantity_signed") is not None
             ]
 
             output[prefix] = {
-                "signed_price_stats": (
-                    stats(prices) if prices else None
-                ),
-
+                "signed_price_stats": (stats(prices) if prices else None),
                 "price_overstatement_pct": percentage(
                     sum(v > 0 for v in prices),
                     len(prices),
                 ),
-
                 "price_understatement_pct": percentage(
                     sum(v < 0 for v in prices),
                     len(prices),
                 ),
-
-                "best_quantity_comparisons":
-                    len(quantities),
-
+                "best_quantity_comparisons": len(quantities),
                 "signed_best_quantity_stats": (
-                    stats(quantities)
-                    if quantities else None
+                    stats(quantities) if quantities else None
                 ),
-
                 "quantity_overstatement_pct": percentage(
                     sum(v > 0 for v in quantities),
                     len(quantities),
                 ),
-
                 "quantity_understatement_pct": percentage(
                     sum(v < 0 for v in quantities),
                     len(quantities),
                 ),
-
                 "quantity_exact_pct": percentage(
                     sum(v == 0 for v in quantities),
                     len(quantities),
@@ -443,11 +348,7 @@ def write_csv(path, rows):
     if not rows:
         return
 
-    fields = list(dict.fromkeys(
-        key
-        for row in rows
-        for key in row
-    ))
+    fields = list(dict.fromkeys(key for row in rows for key in row))
 
     with path.open(
         "w",
@@ -468,9 +369,7 @@ def self_test():
     assert calculate_fee(3, D(".25")) == D(".04")
     print("PASS quadratic fee rounding")
 
-    assert affordable_quantity(
-        D("1"), D(".25")
-    ) == 3
+    assert affordable_quantity(D("1"), D(".25")) == 3
     print("PASS budget and fee constraint")
 
     book = [
@@ -478,9 +377,7 @@ def self_test():
         (D(".25"), D("20")),
     ]
 
-    fill = hypothetical_fill(
-        book, D("1"), D(".01")
-    )
+    fill = hypothetical_fill(book, D("1"), D(".01"))
 
     assert fill["approved"]
     assert fill["quantity"] == 3
@@ -621,8 +518,7 @@ def main():
 
             try:
                 status = json.loads(
-                    (ROOT / "stream_status.json")
-                    .read_text(encoding="utf-8")
+                    (ROOT / "stream_status.json").read_text(encoding="utf-8")
                 )
 
                 ticker = status["ticker"]
@@ -632,23 +528,17 @@ def main():
 
                 a = read_book(ticker, end)
 
-                row["before_age_ms"] = (
-                    a["book_age_seconds"] * 1000
-                )
+                row["before_age_ms"] = a["book_age_seconds"] * 1000
 
                 rest_started = time.monotonic()
 
                 response = client.get_orderbook(ticker)
 
-                row["rest_latency_ms"] = (
-                    time.monotonic() - rest_started
-                ) * 1000
+                row["rest_latency_ms"] = (time.monotonic() - rest_started) * 1000
 
                 b = read_book(ticker, end)
 
-                row["after_age_ms"] = (
-                    b["book_age_seconds"] * 1000
-                )
+                row["after_age_ms"] = b["book_age_seconds"] * 1000
 
                 reference = rest_asks(response)
 
@@ -685,9 +575,7 @@ def main():
             observations.append(row)
 
             print(
-                f"{i + 1}/{args.samples} "
-                f"{row['result']} "
-                f"{row.get('reason', '')}",
+                f"{i + 1}/{args.samples} {row['result']} {row.get('reason', '')}",
                 flush=True,
             )
 
@@ -701,25 +589,18 @@ def main():
     finally:
         client.session.close()
 
-    good = [
-        r for r in observations
-        if r["result"] == "COMPARED"
-    ]
+    good = [r for r in observations if r["result"] == "COMPARED"]
 
-    baseline = [
-        r for r in fill_rows
-        if r["budget"] == 1.0
-        and r["slippage"] == 0.01
-    ]
+    baseline = [r for r in fill_rows if r["budget"] == 1.0 and r["slippage"] == 0.01]
 
     grouped = {}
 
     for budget in BUDGETS:
         for slippage in SLIPPAGES:
             group = [
-                r for r in fill_rows
-                if r["budget"] == float(budget)
-                and r["slippage"] == float(slippage)
+                r
+                for r in fill_rows
+                if r["budget"] == float(budget) and r["slippage"] == float(slippage)
             ]
 
             key = f"budget_{budget}_slippage_{slippage}"
@@ -728,50 +609,27 @@ def main():
 
     summary = {
         "timestamp": utc_now(),
-
         "samples": len(observations),
-
-        "counts": dict(Counter(
-            r["result"] for r in observations
-        )),
-
-        "blocked_reasons": dict(Counter(
-            r["reason"]
-            for r in observations
-            if "reason" in r
-        )),
-
+        "counts": dict(Counter(r["result"] for r in observations)),
+        "blocked_reasons": dict(
+            Counter(r["reason"] for r in observations if "reason" in r)
+        ),
         "coverage_pct": percentage(
             len(good),
             len(observations),
         ),
-
-        "unique_compared_contracts": len({
-            r["ticker"] for r in good
-        }),
-
+        "unique_compared_contracts": len({r["ticker"] for r in good}),
         "hypothetical_fill_scenarios": len(fill_rows),
-
         "signed_errors": summarize_signed_errors(good),
-
         "overall_fills": summarize_fills(fill_rows),
-
         "baseline_one_dollar_one_cent": {
             "overall": summarize_fills(baseline),
-
-            "before": summarize_fills([
-                r for r in baseline
-                if r["snapshot"] == "before"
-            ]),
-
-            "after": summarize_fills([
-                r for r in baseline
-                if r["snapshot"] == "after"
-            ]),
+            "before": summarize_fills(
+                [r for r in baseline if r["snapshot"] == "before"]
+            ),
+            "after": summarize_fills([r for r in baseline if r["snapshot"] == "after"]),
         },
-
         "budget_slippage_breakdown": grouped,
-
         "orders_submitted": 0,
         "database_modified": False,
         "mode": "read_only_research",
@@ -782,9 +640,7 @@ def main():
         exist_ok=True,
     )
 
-    stamp = datetime.now(timezone.utc).strftime(
-        "%Y%m%d_%H%M%S_%f"
-    )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
 
     write_csv(
         OUTPUT / f"enhanced_comparison_{stamp}.csv",
@@ -796,9 +652,7 @@ def main():
         fill_rows,
     )
 
-    summary_path = (
-        OUTPUT / f"enhanced_summary_{stamp}.json"
-    )
+    summary_path = OUTPUT / f"enhanced_summary_{stamp}.json"
 
     summary_path.write_text(
         json.dumps(
