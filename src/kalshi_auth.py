@@ -1,4 +1,3 @@
-
 import os
 import time
 import base64
@@ -53,30 +52,44 @@ class KalshiAuth:
                     password=None,
                 )
             except ValueError:
-                raise ValueError(
-                    "Unsupported private key format."
-                ) from None
+                raise ValueError("Unsupported private key format.") from None
 
         if not isinstance(key, Ed25519PrivateKey):
             raise TypeError("Expected an Ed25519 private key.")
 
         return key
 
-    def create_headers(self, path):
+    def create_headers(self, path, method="GET"):
+
+        method = method.upper()
+
+        if method != "GET":
+            raise PermissionError(
+                "Production write authorization disabled."
+            )
+
+        if not isinstance(path, str):
+            raise ValueError("Invalid API path.")
+
+        clean_path = path.split("?")[0]
+
+        if not clean_path.startswith(("/trade-api/v2/", "/trade-api/ws/v2")):
+            raise ValueError("Unsupported API path.")
+
+        if method != "GET":
+            if not clean_path.startswith("/trade-api/v2/portfolio/"):
+                raise ValueError("Unsupported signing endpoint.")
+
         timestamp = str(time.time_ns() // 1_000_000)
 
-        message = (
-            timestamp + "GET" + path.split("?")[0]
-        ).encode("utf-8")
+        message = (timestamp + method + clean_path).encode("utf-8")
 
         signature = self.private_key.sign(message)
 
         return {
             "KALSHI-ACCESS-KEY": self.key_id,
             "KALSHI-ACCESS-TIMESTAMP": timestamp,
-            "KALSHI-ACCESS-SIGNATURE": (
-                base64.b64encode(signature).decode("ascii")
-            ),
+            "KALSHI-ACCESS-SIGNATURE": (base64.b64encode(signature).decode("ascii")),
             "Accept": "application/json",
         }
 
@@ -91,9 +104,7 @@ class KalshiAuth:
         )
 
         if response.status_code != 200:
-            raise RuntimeError(
-                f"Kalshi API returned HTTP {response.status_code}"
-            )
+            raise RuntimeError(f"Kalshi API returned HTTP {response.status_code}")
 
         return response.json()
 

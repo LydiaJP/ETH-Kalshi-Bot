@@ -1,0 +1,75 @@
+
+--- index: one_unresolved_live_order ---
+CREATE UNIQUE INDEX one_unresolved_live_order
+        ON live_orders ((1))
+        WHERE state IN (
+            'RESERVED',
+            'SUBMITTING',
+            'UNCERTAIN',
+            'FILLED',
+            'PARTIALLY_FILLED',
+            'UNFILLED'
+        )
+
+--- table: live_fills ---
+CREATE TABLE live_fills (
+            fill_id TEXT PRIMARY KEY,
+            exchange_order_id TEXT NOT NULL,
+            client_order_id TEXT NOT NULL,
+            ticker TEXT NOT NULL,
+            quantity TEXT NOT NULL,
+            price TEXT NOT NULL,
+            fee TEXT NOT NULL,
+            cash_change TEXT NOT NULL,
+            filled_at TEXT NOT NULL,
+            raw_json TEXT NOT NULL,
+            FOREIGN KEY(client_order_id)
+                REFERENCES live_orders(client_order_id)
+        )
+
+--- table: live_order_events ---
+CREATE TABLE live_order_events (
+            event_id INTEGER PRIMARY KEY,
+            client_order_id TEXT NOT NULL,
+            previous_state TEXT,
+            new_state TEXT NOT NULL,
+            details_json TEXT,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(client_order_id)
+                REFERENCES live_orders(client_order_id)
+        )
+
+--- table: live_orders ---
+CREATE TABLE live_orders (
+            client_order_id TEXT PRIMARY KEY,
+            exchange_order_id TEXT UNIQUE,
+            ticker TEXT NOT NULL,
+            side TEXT NOT NULL CHECK(side IN ('YES', 'NO')),
+            action TEXT NOT NULL CHECK(action IN ('BUY', 'SELL')),
+            requested_quantity TEXT NOT NULL,
+            limit_price TEXT NOT NULL,
+            reserved_amount TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN (
+                'CREATED',
+                'RESERVED',
+                'SUBMITTING',
+                'UNCERTAIN',
+                'FILLED',
+                'PARTIALLY_FILLED',
+                'UNFILLED',
+                'REJECTED',
+                'CANCELLED',
+                'RECONCILED'
+            )),
+            request_json TEXT NOT NULL,
+            response_json TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+
+--- table: live_safety ---
+CREATE TABLE live_safety (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            halted INTEGER NOT NULL CHECK(halted IN (0, 1)),
+            reason TEXT NOT NULL
+        )

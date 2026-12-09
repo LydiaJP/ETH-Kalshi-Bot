@@ -1,13 +1,12 @@
-
-# Python environment
+# Python
 .venv/
 venv/
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 .pytest_cache/
+.ruff_cache/
 
-# Credentials and authentication
+# Local credentials and user state
 .env
 .env.*
 !.env.example
@@ -17,34 +16,28 @@ keys/
 *.p12
 *.pfx
 .streamlit/secrets.toml
-
-# Databases
+data/
+logs/
+models/
 *.db
 *.db-wal
 *.db-shm
-*.sqlite
-*.sqlite3
+*.sqlite*
+*.lock
 
-# Local and personal data
-data/
-logs/
-
-# Machine learning models
-models/
-
-# Backups
+# Archive and temporary local exports
 backups/
-dashboard_backup_account/
+dashboard_backup_*/
+config_backup_*.yaml
 *_backup.py
 *_before_*.py
 *.bak
-
-# Temporary files
+*_source.txt
+*_sources.txt
 *.tmp
-*.lock
 *.zip
 
-# IDE and operating system
+# Editor and OS
 .vscode/
 .idea/
 .DS_Store
