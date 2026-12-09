@@ -260,6 +260,7 @@ class AdaptiveLearning:
 
     def refresh(self, now):
         rows, count = self.recent()
+        rows = [row for row in rows if timestamp(row["resolved_at"]) <= now]
         try:
             report = read_json(self.report_path)
         except FileNotFoundError:

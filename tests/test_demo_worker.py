@@ -26,7 +26,9 @@ class DemoExchange:
         self.settlements = []
         self.transfers = []
         self.posts = []
-        self.session = SimpleNamespace(post=self.post)
+        self.session = SimpleNamespace(post=self.post, delete=self.delete)
+        self.leave_resting = False
+        self.cancellations = []
         self.partial = None
         self.fail_after_accept = False
         self.reject_code = None
@@ -50,7 +52,8 @@ class DemoExchange:
         }
 
     def headers(self, path, method):
-        assert path == "/trade-api/v2/portfolio/events/orders" and method == "POST"
+        expected = "/trade-api/v2/portfolio/events/orders"
+        assert (path == expected and method == "POST") or (path.startswith(expected + "/") and method == "DELETE")
         return {"mock": "signature"}
 
     def get(self, url, params=None):
@@ -103,6 +106,8 @@ class DemoExchange:
         sell = json["reduce_only"]
         assert json["time_in_force"] == ("immediate_or_cancel" if sell else "fill_or_kill")
         filled = min(requested, self.partial) if sell and self.partial is not None else requested
+        if self.leave_resting:
+            filled = D(0)
         yes_price = D(json["price"])
         yes = (json["side"] == "bid") != sell
         price = yes_price if yes else 1 - yes_price
@@ -118,8 +123,9 @@ class DemoExchange:
         }
         self.orders.append({
             **base, "client_order_id": json["client_order_id"],
-            "status": "executed" if filled == requested else "canceled",
-            "initial_count_fp": str(requested), "fill_count_fp": str(filled), "remaining_count_fp": "0",
+            "status": "resting" if self.leave_resting else "executed" if filled == requested else "canceled",
+            "initial_count_fp": str(requested), "fill_count_fp": str(filled),
+            "remaining_count_fp": str(requested) if self.leave_resting else "0",
             "maker_fees_dollars": "0", "taker_fees_dollars": str(fee),
             "maker_fill_cost_dollars": "0", "taker_fill_cost_dollars": str(gross),
         })
@@ -132,6 +138,17 @@ class DemoExchange:
         if self.fail_after_accept:
             raise requests.ConnectionError()
         return SimpleNamespace(status_code=201)
+
+    def delete(self, url, *, headers, params, timeout, allow_redirects):
+        assert url == self.BASE_URL + "/trade-api/v2/portfolio/events/orders/" + self.orders[0]["order_id"]
+        assert not allow_redirects and headers == {"mock": "signature"} and timeout == 10
+        assert params == {"exchange_index": 2, "subaccount": 0, "market_ticker": self.ticker}
+        row = self.orders[0]
+        self.cancellations.append(row["order_id"])
+        row.update(status="canceled", remaining_count_fp="0")
+        return SimpleNamespace(status_code=200, json=lambda: {
+            "order_id": row["order_id"], "client_order_id": row["client_order_id"],
+        })
 
     def settle(self, result):
         payouts = abs(self.position) if (self.position > 0) == (result == "yes") else D(0)
@@ -471,3 +488,21 @@ def test_orderbook_http_freshness():
         client.get("/markets/KXETH15M-TEST/orderbook")
     response.headers["Age"] = "0"
     assert client.get("/markets/KXETH15M-TEST/orderbook") == {"orderbook_fp": {}}
+
+
+
+def test_emergency_cancels_only_a_verified_resting_bot_order(setup, monkeypatch):
+    worker, exchange = setup
+    arm(worker, monkeypatch)
+    prediction(worker, exchange)
+    exchange.leave_resting = True
+    assert worker.evaluate()["status"] == "ORDER_RECONCILIATION_PENDING"
+    assert not exchange.cancellations
+    worker.control.update("EMERGENCY_STOP")
+    assert worker.evaluate()["status"] == "EMERGENCY_STOP"
+    assert exchange.cancellations == ["1"]
+    assert len(exchange.posts) == 1
+
+    exchange.orders.append({"status": "resting", "ticker": exchange.ticker})
+    assert worker.evaluate()["reason"] == "RESTING_EXCHANGE_ORDER"
+    assert exchange.cancellations == ["1"]

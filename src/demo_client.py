@@ -59,7 +59,11 @@ class DemoClient:
         return client
 
     def headers(self, path, method="GET"):
-        if method != "GET" and (method, path) != ("POST", "/trade-api/v2/portfolio/events/orders"):
+        orders = "/trade-api/v2/portfolio/events/orders"
+        allowed_write = (method, path) == ("POST", orders) or (
+            method == "DELETE" and re.fullmatch(orders + r"/[A-Za-z0-9_-]{1,80}", path)
+        )
+        if method != "GET" and not allowed_write:
             raise PermissionError("DEMO_SIGNING_ENDPOINT_NOT_ALLOWED")
         timestamp = str(int(time.time() * 1000))
         message = (

@@ -3,12 +3,12 @@
 ## Completion checklist
 
 - [x] Compared the archive with GitHub main at `880b4a1`. The archive supplied 74 active Python files absent on main. Retained 49 semantically equivalent shared Python files and the GitHub-only Streamlit theme. Integrated the archive's newer active implementations.
-- [x] Mock-tested Demo contract compatibility, authenticated transport shape, fractional BUY and reduce-only SELL, partials, unavailable exits, rejected and duplicate submissions, interrupted recovery, settlement, verified funding, compounding and fee-inclusive risk limits.
+- [x] Mock-tested Demo contract compatibility, authenticated transport shape, fractional BUY and reduce-only SELL, partials, unavailable exits, rejected and duplicate submissions, interrupted recovery, verified cancellation of a resting bot order, settlement, verified funding, compounding and fee-inclusive risk limits.
 - [x] Mock-tested authenticated Paper/Demo selection, Start, Pause, Resume and Emergency Stop in Streamlit. Both supervised entry paths use the persistent mode and safety state.
-- [x] Tested three-service PowerShell supervision with inert subprocesses on Linux, including duplicate supervisor prevention, status and clean shutdown.
+- [x] Tested three-service PowerShell supervision with inert subprocesses on Linux, including duplicate supervisor prevention, status, restart and clean shutdown.
 - [x] Tested chronological challenger gating, calibration, synthetic promotion and rollback, frozen V4 output compatibility, news timestamp rules, deduplication and the 1/3/5/15/30-minute reaction pipeline.
 - [x] Read-tested the eight public headline feeds and the two official calendar sources. Sampled matching public production and Demo KXETH15M contract metadata. No signed orders or transfers were sent.
-- [x] Committed source, operating instructions and persistent project documentation on `codex/demo-trading-adaptive` for review against main.
+- [x] Committed source, operating instructions and persistent project documentation on `codex/demo-trading-adaptive` and opened [pull request #1](https://github.com/LydiaJP/ETH-Kalshi-Bot/pull/1) for review. Main remains unchanged.
 - [ ] Run the full Windows PowerShell lifecycle with the real local services.
 - [ ] Run model parity with the existing V4 bundle, feature schemas and historical parity fixtures.
 - [ ] Check the signed Demo account responses locally and complete a supervised real Demo order lifecycle before leaving the bot unattended.
@@ -17,10 +17,11 @@
 
 ## Executed checks
 
-- `python -m pytest -q tests src` on Python 3.12 — **55 passed, 3 subtests passed**. Uses synthetic model outputs, fixtures and mocked exchange responses.
+- `python -m pytest -q tests src` on Python 3.12 — **56 passed, 3 subtests passed**. Uses synthetic model outputs, fixtures and mocked exchange responses.
+- Full Streamlit AppTest smoke check passed for rendering Trading Control and Learning & News.
 - `python -m src.trading_control` — **11/11 assertions passed**.
 - `python -m src.app_preflight` — verified imports and safe configuration. Correctly reported the absent local inference and parity assets.
-- PowerShell 7 Linux smoke check — started and stopped three mocked services, blocked a duplicate supervisor and checked persistent process status. Windows execution is still a local integration check.
+- PowerShell 7 Linux smoke check — started and stopped three mocked services, blocked a duplicate supervisor, checked persistent process status and verified that restart replaced all three process IDs. Windows execution is still a local integration check.
 - Targeted secret scan on the staged source and existing Git history returned no private-key headers or common token patterns. No credential files, runtime state, model binaries, databases or historical datasets were included.
 
 ## Code changes and operating decisions

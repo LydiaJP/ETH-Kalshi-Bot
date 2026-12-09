@@ -37,14 +37,6 @@ def verify(record, engine, *, legacy_first_buy=False):
 
     if not order.get("order_id"):
         raise ValueError("MISSING_ORDER_ID")
-    if order["status"] not in (
-        "executed", "canceled", "cancelled"
-    ):
-        return {
-            "state": "ORDER_UNRESOLVED",
-            "retry_allowed": False
-        }
-
     intent = record.get("intent")
 
     if intent is None:
@@ -99,9 +91,19 @@ def verify(record, engine, *, legacy_first_buy=False):
         or filled % Decimal("0.01")
         or number(order["initial_count_fp"]) != requested
         or filled > requested
-        or remaining != 0
+        or remaining % Decimal("0.01")
+        or filled + remaining > requested
     ):
         raise ValueError("INVALID_ORDER_QUANTITY")
+
+    if order["status"] == "resting":
+        return {
+            "state": "ORDER_RESTING", "ticker": ticker,
+            "order_id": order["order_id"], "client_order_id": client_id,
+            "retry_allowed": False,
+        }
+    if order["status"] not in ("executed", "canceled", "cancelled") or remaining != 0:
+        return {"state": "ORDER_UNRESOLVED", "retry_allowed": False}
 
     fills = [
         fill for fill in engine.fetch(

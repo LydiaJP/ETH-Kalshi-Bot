@@ -165,7 +165,7 @@ class ResearchIntelligence:
                 and float(market["floor_strike"]) == float(row["strike"])
                 and timestamp(market["close_time"]) == timestamp(row["close_time"])
             ):
-                self.learner.label(ticker, market["result"], now)
+                self.learner.label(ticker, market["result"], datetime.now(timezone.utc))
 
     def run(self, stop):
         next_news = next_fit = datetime.min.replace(tzinfo=timezone.utc)
@@ -178,7 +178,7 @@ class ResearchIntelligence:
             ):
                 if due:
                     try:
-                        action(now)
+                        action(datetime.now(timezone.utc))
                     except (OSError, ValueError, RuntimeError, TypeError, KeyError, ArithmeticError,
                             sqlite3.Error, requests.RequestException) as error:
                         log.warning("%s failed: %s", action.__name__, type(error).__name__)

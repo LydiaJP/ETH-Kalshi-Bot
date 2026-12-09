@@ -31,7 +31,7 @@ The local V4 bundle and parity inputs are `models/best_model_v4.joblib`, `data/f
 Open **http://localhost:8501**. In another PowerShell window in the project directory, use `.\manage_ai.ps1 -Action status`, `.\manage_ai.ps1 -Action stop` or `.\manage_ai.ps1 -Action restart`. Deliberate supervisor shutdown persists Pause. A supervised worker crash recovers journaled orders before considering further submissions.
 
 1. Open **Trading Control** and enter your local control password. Select **Paper** or **Demo** and click **Apply mode**. Switching modes pauses new entries.
-2. Click **Start / Resume**. **Pause** blocks new entries and leaves managed Demo stop-loss monitoring in place. **Emergency Stop** blocks further submissions in both modes. An already accepted order can still fill. The worker continues reconciling and reports open positions.
+2. Click **Start / Resume**. **Pause** blocks new entries and leaves managed Demo stop-loss monitoring in place. **Emergency Stop** blocks further submissions in both modes. An already accepted order can still fill. The worker cancels a resting order only when it can verify the order belongs to this bot. It keeps reconciling and reports open positions.
 3. Type **RESET EMERGENCY** to clear the latch. The system remains paused until the next Start. The risk settings allow a smaller allocation or a higher minimum edge. Saving them pauses new entries.
 4. Review **Learning & News** for model progress, shadow predictions, feed health, economic releases, headlines and reaction data. A fresh release or high-impact headline can temporarily suspend new Demo entries. `ETH_BOT_NEWS_PAUSE=0` disables that entry-only filter.
 

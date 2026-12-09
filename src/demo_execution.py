@@ -117,6 +117,9 @@ class DemoExecution:
             verified = record["state"] == "FILLS_VERIFIED" and "reconciliation" in record
             if not verified and record["state"] != "REJECTED":
                 result = recover(path, self.reconciliation)
+                if result["state"] == "ORDER_RESTING" and record.get("automated") is True:
+                    self.cancel_resting(result)
+                    result = recover(path, self.reconciliation)
                 if result["state"] == "FILLS_VERIFIED":
                     record.update(state="FILLS_VERIFIED", reconciliation=result)
                     atomic_json(path, record)
@@ -124,6 +127,30 @@ class DemoExecution:
                     record["state"] = result["state"]
             records.append(record)
         return records
+
+    def cancel_resting(self, evidence):
+        order_id = evidence["order_id"]
+        ticker = evidence["ticker"]
+        if (
+            self.client.BASE_URL != self.HOST or evidence["state"] != "ORDER_RESTING"
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", order_id)
+            or not re.fullmatch(r"KXETH15M-[A-Z0-9-]+", ticker)
+        ):
+            raise PermissionError("DEMO_CANCEL_IDENTITY_INVALID")
+
+        endpoint = self.ENDPOINT + "/" + order_id
+        response = self.client.session.delete(
+            self.HOST + endpoint, headers=self.client.headers(endpoint, "DELETE"),
+            params={"exchange_index": 2, "subaccount": 0, "market_ticker": ticker},
+            timeout=10, allow_redirects=False,
+        )
+        if response.status_code == 404:
+            return  # It may have filled or stopped resting; official reconciliation still applies.
+        if response.status_code != 200:
+            raise RuntimeError(f"DEMO_CANCEL_HTTP_{response.status_code}")
+        result = response.json()
+        if result["order_id"] != order_id or result["client_order_id"] != evidence["client_order_id"]:
+            raise ValueError("DEMO_CANCEL_IDENTITY_MISMATCH")
 
     def submit_demo(self, request, authorization=None):
         if authorization != "CONFIRM DEMO ORDER":
