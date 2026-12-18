@@ -557,6 +557,37 @@ class LiveCandleBuffer:
 
         temporary.replace(destination)
 
+    def recheck_flat(self, end):
+        # Only revise the live cache. Never backfill past forecasts or trades.
+        start = end - pd.Timedelta(minutes=20)
+        recent = self.buffer.loc[(self.buffer.index >= start) & (self.buffer.index < end)]
+        flat = recent.index[recent.high.eq(recent.low)]
+        if not len(flat):
+            return
+        try:
+            r = self.collector.session.get(
+                f"{self.collector.BASE_URL}/products/{self.collector.symbol}/candles",
+                params={"start": int(start.timestamp()), "end": int(end.timestamp()), "granularity": 60},
+                headers={"Cache-Control": "no-cache"}, timeout=4,
+            )
+            r.raise_for_status()
+            df = pd.DataFrame(r.json(), columns=["timestamp","low","high","open","close","volume"])
+            if df.timestamp.duplicated().any():
+                return
+            df["timestamp"] = pd.to_datetime(df.timestamp, unit="s", utc=True)
+            fresh = self.normalize(df)
+            for t in flat.intersection(fresh.index):
+                row = fresh.loc[t]
+                if row.high <= row.low or row.volume <= 0:
+                    continue
+                record = dict(observed=self.utc_now().isoformat(), candle=t.isoformat(),
+                              old=recent.loc[t].to_dict(), new=row.to_dict())
+                with (self.directory / "revisions.jsonl").open("a", encoding="utf-8") as log:
+                    log.write(json.dumps(record) + "\n")
+                self.buffer.loc[t] = row
+        except (requests.RequestException, ValueError, TypeError, OverflowError, OSError) as exc:
+            print("Flat candle recheck unavailable", type(exc).__name__)
+
     def refresh(self):
 
         end = self.completed_boundary()
@@ -583,6 +614,7 @@ class LiveCandleBuffer:
             & (self.buffer.index < end)
         ]
 
+        self.recheck_flat(end)
         self.rebuild_timeframes(end)
 
         report = self.quality_report(end)

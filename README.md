@@ -13,7 +13,7 @@ New accounts use 4 total positions, 2 per asset, 35% of marked equity combined a
 
 Existing accounts keep their cash, trades, history and saved ceilings. In Settings check open positions, percentages and both confidence fields. Old saved floors below the new default are raised to 75% in memory. To adopt the percentage-only profile set open positions to 4 and per asset to 2, set 35 / 20 / 20, uncheck the additional USD ceiling, and explicitly SAVE. Leave archive/reset unchecked. Existing stops retain their original terms.
 
-One independent validated forecast per asset can enter per cycle. Overlapping ETH tickers prioritize untraded windows. BTC requires a matching independent prediction file. Normal 15-minute markets often have only one active ticker per asset. Four slots require four distinct opportunities. The 75% screen uses the selected direction probability. Raw Market is a benchmark, and its calibration and profitability are unproven. Model selection and private weights are unchanged.
+One independent validated forecast per asset can enter per cycle. Overlapping ETH tickers prioritize untraded windows. BTC requires an aligned independent forecast. Normal 15-minute markets often have only one active ticker per asset. Four slots require four distinct opportunities. The 75% screen uses the selected direction probability. Raw Market is a benchmark, and its calibration and profitability are unproven. Model selection and private weights are unchanged.
 
 ### Paired execution check
 
@@ -149,7 +149,7 @@ $env:KALSHI_LIVE_TRADING_ENABLED = 'false'
 .\.venv\Scripts\python.exe -m src.team
 ```
 
-Wait for PAPER ONLY and a decision for each asset. The shared paper account starts at $50 and is separate from exchange funds. Settings saved through the dashboard override team.json. With ETH enabled, the worker starts one background V4 producer and polls for each newly completed minute. It uses only fresh in-memory V4 outputs matching the active Kalshi ticker and window. It never imports ETH signals from a saved forecast or holdout file. Do not start a second producer. BTC still uses its own file. For one paper cycle instead of continuous operation use ` .\.venv\Scripts\python.exe -m src.team --once`. This can record simulated fills. Continuous stops require the full worker.
+Wait for PAPER ONLY and a decision for each asset. The shared paper account starts at $50 and is separate from exchange funds. Settings saved through the dashboard override team.json. With ETH enabled, the worker starts one background V4 producer and polls for each newly completed minute. It uses only fresh in-memory V4 outputs matching the active Kalshi ticker and window. It never imports ETH signals from a saved forecast or holdout file. Do not start a second producer. BTC uses its own local minute model once trained, otherwise the legacy BTC file. For one paper cycle instead of continuous operation use ` .\.venv\Scripts\python.exe -m src.team --once`. This can record simulated fills. Continuous stops require the full worker.
 
 ## Terminal 2 · dashboard
 
@@ -250,6 +250,39 @@ After a successful check, keep this running in that terminal. Stop with Ctrl+C.
 ```powershell
 .\.venv\Scripts\python.exe -m src.account_sync --balance-only --interval 30
 ```
+
+### Local BTC inference and forward review
+
+From the project root use a separate PowerShell terminal. Leave just one worker running. No credentials, deployment, model downloads or ETH retraining are required. The training command downloads public labels and candles and writes a new, timestamped run. Start the worker on this code first or restart it after updating.
+
+```powershell
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m src.btc_live
+.\.venv\Scripts\python.exe -m src.forward_report
+.\.venv\Scripts\python.exe -m src.paper_check
+```
+
+Training selects a **shadow** run. The worker reads its local pointer every BTC cycle, shows the forecast and records it without authorizing an entry. The first completed minute is required. Strategy Lab shows the run and holdout scores. Until a pointer exists the earlier independent prediction file route remains available. No BTC or ETH weights are committed. Public API errors or too few labels can interrupt training. Previous runs remain on disk.
+
+Only after reviewing forward results, use the following optional commands for a specific eligible run. Choose one mode at a time. A new training run always returns BTC to shadow. These controls cannot submit real orders.
+
+```powershell
+$run = (Get-Content .\data\team\BTC\minute\current.json -Raw | ConvertFrom-Json).run
+# Optional paper entries under all existing risk controls
+.\.venv\Scripts\python.exe -m src.btc_live --paper $run
+# Return to observation only
+.\.venv\Scripts\python.exe -m src.btc_live --shadow $run
+```
+
+Independent XGBoost uses 61 consecutive closed BTC-USD bars, returns, ranges, relative volume, volatility, elapsed minute and change since the last pre-open close. The last feature is a proxy for change since opening, not the exchange's settlement index. The target is the finalized Kalshi result. All 14 observations from one contract stay together. Fit labels must already be known before each expanding validation split and before the final 20% holdout. The current contract must begin after all study outcomes were known.
+
+The paper gate requires reload parity, at least 100 test contracts, three forward folds with Brier below 0.25, better holdout Brier and log loss than training prevalence, and 50+ first signals at 75% confidence or higher with at least 75% directional accuracy and an absolute confidence gap of at most ten percentage points. These screening thresholds are experimental. They do not establish profitability or full calibration. Repeated retraining on overlapping history is not independent validation.
+
+One public run ending December 18, 2026 retained 497 of 500 contracts. The 397/100 chronological split produced 77.79% accuracy, 0.1504 Brier and 0.4574 log loss across 1,400 correlated test observations. The constant reference scored 55%, 0.2478 and 0.6887. First high-confidence signals won 76 of 95, averaging 82.09% confidence. These are directional outcomes without execution costs. See Performance Analytics for first observations against contemporaneous market midpoints, closed trades, fees, drawdown and skipped Chief proposals. Hypothetical skips use the first recorded one-unit ask plus slippage and rounded entry fee held to settlement. They ignore exits and cash constraints and never change the ledger. Older rows without cost assumptions are excluded from that estimate.
+
+For ETH the live cache rechecks recent flat bars at Coinbase and records accepted revisions in data/live/candles/revisions.jsonl. It never substitutes a synthetic feature or edits historical predictions. Genuine flat bars still block incomplete V4 inputs. The report counts observed ticker-minutes and gaps and evaluates the quote midpoint during gaps as an observation-only alternative. A public five-day comparison found zero flat bars in 7,651 finalized one-minute candles. This is insufficient evidence to enable a fallback. Local live gaps may be more common.
+
+News Intelligence shows last check time, dated item counts, acquisition route or failures. CoinDesk can use a publisher-filtered Google News index when direct RSS is unavailable. Cointelegraph remains separate. BLS items use timezone-aware RSS or Atom dates. A successful fetch does not guarantee a new headline or a timely signal.
 
 ### Optional independent BTC experiment
 

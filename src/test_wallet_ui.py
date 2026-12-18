@@ -49,6 +49,8 @@ class PaperViews(unittest.TestCase):
                 for name in [
                     "Overview",
                     "Performance Analytics",
+                    "News Intelligence",
+                    "Strategy Lab",
                     "ETH Trading",
                     "Overview",
                     "Settings",

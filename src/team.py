@@ -46,6 +46,7 @@ def connect(path=ROOT, *, initialize=True):
  create table if not exists journal(t integer,a text,payload text);
  create table if not exists trades(ticker text primary key,a text,t integer,side text,n integer,entry real,fee real,expiry integer,closed integer,exit real,pnl real);
  create table if not exists outcomes(ticker text primary key,result integer,known integer);
+ create table if not exists feed_status(source text primary key,checked integer,detail text);
  create table if not exists news(id text primary key,published integer,seen integer,source text,title text,assets text,category text,sentiment text);
  create table if not exists candles(a text,t integer,l real,h real,o real,c real,v real,primary key(a,t));
  create table if not exists control(id integer primary key,halt integer);
@@ -130,6 +131,80 @@ def technical(f):
     )
 
 
+def headlines(source, url):
+    urls = [url]
+    if source == "CoinDesk":
+        urls.insert(0, url + "?outputType=xml")
+        urls.append(
+            "https://news.google.com/rss/search?q=site%3Acoindesk.com&hl=en-US&gl=US&ceid=US%3Aen"
+        )
+    if source.startswith("BLS"):
+        urls.append(url.replace("www.bls.gov", "bls.gov"))
+    problem = "No valid dated headlines"
+    limited = False
+    for endpoint in urls:
+        if limited and "news.google.com" not in endpoint:
+            continue
+        try:
+            r = requests.get(
+                endpoint,
+                timeout=5,
+                headers=(
+                    {}
+                    if source == "CoinDesk"
+                    else {
+                        "User-Agent": "PaperTeamRSS/1.0",
+                        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+                    }
+                ),
+            )
+            r.raise_for_status()
+            root = ElementTree.fromstring(r.content)
+            rows = []
+            for i in root.findall(".//{*}item") + root.findall(".//{*}entry"):
+                title = (i.findtext("{*}title") or "").strip()
+                when = next(
+                    (
+                        i.findtext("{*}" + tag)
+                        for tag in ("published", "pubDate", "date", "updated")
+                        if i.findtext("{*}" + tag)
+                    ),
+                    None,
+                )
+                if not title or not when:
+                    continue
+                try:
+                    try:
+                        date = datetime.fromisoformat(when.strip())
+                    except ValueError:
+                        date = parsedate_to_datetime(when.strip())
+                    if date.tzinfo and date.timestamp() <= time.time():
+                        rows.append((title, int(date.timestamp())))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            if "news.google.com" in endpoint:
+                rows = [
+                    (re.sub(r" - CoinDesk$", "", t, flags=re.I), p)
+                    for t, p in rows
+                    if t.lower().endswith(" - coindesk")
+                ]
+            if rows:
+                return rows, (
+                    "Google News index" if "news.google.com" in endpoint else "direct"
+                )
+        except requests.HTTPError as exc:
+            problem = (
+                f"HTTP {exc.response.status_code}"
+                if exc.response is not None
+                else "HTTP error"
+            )
+            if problem == "HTTP 429":
+                limited = True
+        except (requests.RequestException, ElementTree.ParseError, ValueError) as exc:
+            problem = type(exc).__name__
+    raise ValueError(problem)
+
+
 def news(db):
     errors = []
     for source, url in [
@@ -148,30 +223,19 @@ def news(db):
         if source == "Fed monetary" and "Fed" not in errors:
             continue
         try:
-            r = requests.get(url, timeout=5)
-            r.raise_for_status()
-            root = ElementTree.fromstring(r.content)
-            items = list(root.iter("item")) or root.findall("{*}entry")
+            entries, origin = headlines(source, url)
             valid = 0
-            if not items:
-                raise ValueError("Empty RSS")
-            for i in items:
-                title = i.findtext("{*}title", "").strip()
-                try:
-                    published = i.findtext("{*}published")
-                    date = (
-                        datetime.fromisoformat(published)
-                        if published
-                        else parsedate_to_datetime(i.findtext("pubDate"))
-                    )
-                    if date.tzinfo is None:
-                        continue
-                    pub = int(date.timestamp())
-                except (ValueError, TypeError, OverflowError):
-                    continue
+            for title, pub in entries:
                 key = re.sub("[^a-z0-9]", "", title.lower())
                 if not key or pub > time.time():
                     continue
+                if (
+                    source.startswith("BLS")
+                    and db.execute(
+                        "select 1 from news where id=? and published<>?", (key, pub)
+                    ).fetchone()
+                ):
+                    key = f"{pub}-{key}"
                 valid += 1
                 match = lambda pattern: bool(re.search(pattern, title, re.I))
                 assets = (
@@ -221,9 +285,16 @@ def news(db):
                         (key, pub, int(time.time()), source, title, assets, cat, tone),
                     )
             if not valid:
-                errors.append(source)
-        except Exception:
+                raise ValueError("Empty feed")
+            detail = f"{valid} dated items via {origin}"
+        except Exception as exc:
             errors.append(source)
+            detail = str(exc)[:70] if type(exc) == ValueError else type(exc).__name__
+        with db:
+            db.execute(
+                "insert or replace into feed_status values(?,?,?)",
+                (source, int(time.time()), detail),
+            )
     return errors
 
 
@@ -256,8 +327,13 @@ def inspect_market(client, a, c, out):
     ]
     if len(active) > 1:
         if a == "BTC":
-            ticker = read(c["prediction"]).get("ticker")
-            active = [m for m in active if m["ticker"] == ticker]
+            if Path("data/team/BTC/minute/current.json").exists():
+                active = sorted(
+                    active, key=lambda m: (stamp(m["close_time"]), m["ticker"])
+                )[:1]
+            else:
+                ticker = read(c["prediction"]).get("ticker")
+                active = [m for m in active if m["ticker"] == ticker]
         else:
             active = sorted(
                 active,
@@ -303,7 +379,7 @@ def inspect_market(client, a, c, out):
     out.update(spread=round(out["UP"] + out["DOWN"] - 1, 6), quoted=before)
 
 
-def forecast(a, c, x, now, limits, producer=None):
+def forecast(a, c, x, now, limits, producer=None, db=None):
     if a == "ETH":
         if producer is None:
             raise ValueError("ETH V4 producer is not running")
@@ -319,6 +395,14 @@ def forecast(a, c, x, now, limits, producer=None):
             source=p["source"],
             received=stamp(p["kalshi_received_at"]),
         )
+    elif (
+        a == "BTC"
+        and db is not None
+        and Path("data/team/BTC/minute/current.json").exists()
+    ):
+        from src.btc_live import predict
+
+        p = predict(db, x, now)
     else:
         p = read(c["prediction"])
         if not p or p.get("ticker") != x["ticker"]:
@@ -381,6 +465,14 @@ def veto(db, x, k, now, slots=1):
         and x["start"] <= now < x["end"] - k["min_seconds"]
     ):
         return "Stale or closing"
+    if x.get("source") == "btc_minute" and (
+        x.get("shadow") is not False or x.get("observation") != now // 60 * 60
+    ):
+        return "BTC observation expired or shadow only"
+    if x.get("source") == "btc_minute":
+        current = read("data/team/BTC/minute/current.json")
+        if current.get("paper") is not True or current.get("run") != x.get("run"):
+            return "BTC mode or model changed"
     if x.get("source") == "live_v4" and (
         x["observation"] != (now - 10) // 60 * 60
         or now - x["received"] > k["prediction_age"]
@@ -519,9 +611,17 @@ def cycle(db, k, errors, producer=None, monitor=None):
                     (e["category"], e["seen"], e["published"], "%" + a + "%"),
                 ).fetchall()
                 history = pd.DataFrame([reactions(db, a, p, e["seen"]) for p in peers])
-                x["historical_mean"] = history.mean().to_dict()
+                x["historical_mean"] = history.mean().dropna().to_dict()
                 x["samples"] = history.count().to_dict()
-            forecast(a, c, x, int(time.time()), k, producer)
+            x.update(
+                max_quote_age=k["max_age"],
+                forecast_age=k["prediction_age"],
+                fee_rate=k["fee_rate"],
+                slippage=k["slippage"],
+                max_spread=k["max_spread"],
+                min_seconds=k["min_seconds"],
+            )
+            forecast(a, c, x, int(time.time()), k, producer, db)
         except Exception as exc:
             x["error"] = str(exc) if type(exc) == ValueError else type(exc).__name__
     if {"ETH", "BTC"} <= returns.keys():

@@ -245,7 +245,10 @@ def render_page(db):
                     and now - x["predicted"] <= k["prediction_age"]
                     and now - x["quoted"] <= k["max_age"]
                 ):
-                    st.caption(f"{x['model']} · {paper.date(x['predicted'])}")
+                    st.caption(
+                        f"{x['model']} · {paper.date(x['predicted'])}"
+                        + (" · SHADOW ONLY" if x.get("shadow") else "")
+                    )
                     st.progress(p, text=f"UP {p:.1%}   /   DOWN {1-p:.1%}")
                 else:
                     st.caption("Prediction unavailable")
@@ -312,11 +315,39 @@ def render_page(db):
     elif page == "AI Team":
         team_views.agents(db, latest, k, now)
     elif page == "News Intelligence":
+        st.subheader("Latest feed checks")
+        checks = query(
+            db, "select source,checked,detail from feed_status order by source"
+        )
+        if not checks.empty:
+            checks["checked"] = checks.checked.map(paper.date)
+            st.dataframe(checks, hide_index=True)
         team_views.events(db, now)
     else:
         if page == "Strategy Lab":
             from src.team_lab import FEATURES, samples, evaluate
 
+            folder = Path("data/team/BTC/minute")
+            active = read(folder / "current.json")
+            if str(active.get("run", "")).isdigit():
+                study = read(folder / active["run"] / "report.json")
+                if study:
+                    st.subheader(
+                        "BTC minute model · "
+                        + (
+                            "paper"
+                            if active.get("paper") and study.get("eligible")
+                            else "shadow"
+                        )
+                    )
+                    st.caption(
+                        f"Run {active['run']} · {study['train']} training contracts · {study['test']} holdout contracts · Gate passed {study['eligible']}"
+                    )
+                    st.dataframe(
+                        pd.DataFrame(
+                            {"BTC": study["metrics"], "Constant": study["constant"]}
+                        ).T
+                    )
             reports = sorted(Path("data/team/BTC/research").glob("*/report.json"))
             if reports:
                 btc = read(reports[-1])
@@ -377,6 +408,31 @@ def render_page(db):
             else:
                 st.info("Awaiting settled predictions.")
         else:
+            from src.forward_report import report as forward_report
+
+            st.subheader("Forward evidence · current portfolio")
+            with db:
+                db.execute("begin")
+                evidence = forward_report(db, now)
+            st.caption(
+                f"ETH minutes with usable forecasts {evidence['eth_usable_minutes']} / {evidence['eth_observed_minutes']} observed · pressure gaps without recovery in the same minute {evidence['eth_pressure_only_blocked_minutes']}"
+            )
+            st.caption(
+                "First valid observation per settled contract and model. Paired midpoint uses the same book. Gap midpoint is a research benchmark only."
+            )
+            if evidence["models"]:
+                st.dataframe(pd.DataFrame(evidence["models"]), hide_index=True)
+            st.caption(
+                f"Unfilled Chief proposals with outcomes {evidence['skipped_proposals']} · hypothetical one-contract settlement total ${evidence['hypothetical_one_unit_usd']:.2f} including estimated entry costs. Ignores stops and capital constraints. Excluded from P&L."
+            )
+            if evidence["top_no_trade_polls"]:
+                st.dataframe(
+                    pd.DataFrame(
+                        evidence["top_no_trade_polls"].items(),
+                        columns=["No trade reason", "Polls"],
+                    ),
+                    hide_index=True,
+                )
             paper.research(db, s)
             for a, g in tr.dropna(subset=["closed"]).sort_values("closed").groupby("a"):
                 p = g.pnl.astype(float)
