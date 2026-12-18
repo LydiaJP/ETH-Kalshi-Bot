@@ -57,6 +57,13 @@ class PaperViews(unittest.TestCase):
                 ]:
                     app.sidebar.radio[0].set_value(name).run()
                     self.assertFalse(app.exception)
+                    if name == "Strategy Lab":
+                        next(
+                            b
+                            for b in app.button
+                            if b.label == "Compare settled contracts"
+                        ).click().run()
+                        self.assertFalse(app.exception)
                 app.number_input[1].set_value(15.0)
                 app.button[1].click().run()
                 self.assertEqual(wallet.config(db, k)["size_pct"], 10)

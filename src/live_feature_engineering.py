@@ -232,6 +232,7 @@ class LiveFeatureEngineering:
 
         if (
             self.eth_buffer.last_refresh != boundary
+            or self.eth_buffer.retry_due(boundary)
             or self.eth_status is None
             or not self.eth_status.get("ready", False)
         ):

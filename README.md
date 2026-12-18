@@ -296,3 +296,28 @@ This fetches up to 500 settled KXBTC15M outcomes and public Coinbase BTC-USD min
 ### News and agent views
 
 AI Team shows the latest worker cycle, actual model confidence when available, technical signal strength and deterministic decisions. News Intelligence includes ECB releases and a headline study. It compares both assets with up to 50 earlier events of matching category and sentiment, using price windows complete by first receipt. The reference is the last close before the publication minute. The endpoint rounds up to a completed minute. Volatility change uses 15 one-minute log returns in basis points. Missing observations stay blank. Headline sentiment, deduplication and asset tagging are heuristic. Feed failures reduce coverage. Price reactions are descriptive and do not establish causation.
+
+### Shadow threshold lab and verified BTC activation
+
+Run from the Windows project root after updating. Use the reviewed run ID and SHA-256 from its validation report. Do not retrain to activate a run. Activation requires a matching current pointer, model file, schema, reload parity and eligible report. The running worker reads the pointer each BTC cycle. Restart the worker and Streamlit after a code upgrade when positions are flat. The emergency stop persists.
+
+```powershell
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+$run = Read-Host 'Reviewed BTC run ID'
+$sha = Read-Host 'Reviewed BTC model SHA-256'
+.\.venv\Scripts\python.exe -m src.btc_live --paper $run --expect-sha $sha
+Get-Content .\data\team\BTC\minute\current.json
+.\.venv\Scripts\python.exe -m src.shadow_lab
+```
+
+To stop new BTC paper entries and keep forecasting, run
+` .\.venv\Scripts\python.exe -m src.btc_live --shadow $run `.
+Existing positions remain under the worker's exit management.
+
+Strategy Lab → Compare settled contracts calculates a read-only snapshot. Repeat for a fresh view. ETH coverage is split into all recorded ticker-minutes and those observed by the upgraded worker. A flat completed ETH candle now gets additional Coinbase rechecks around 30 and 50 seconds past the minute while necessary. Invalid windows remain blocked. No missing values are imputed.
+
+Each BTC minute run and all six ETH methods are compared on the current portfolio journal. Current uses the saved thresholds. Conservative uses 75% and 3 cents, Balanced 70% and 2 cents, Higher activity 65% and 1.5 cents. Adaptive uses 80% and 5 cents during high volatility or spreads over 2 cents, otherwise 70% and 2.5 cents. These are shadow experiments only.
+
+Accuracy, Brier and mean confidence minus accuracy use the first valid forecast per settled contract. After 30 ETH outcomes known strictly before opening, the selector uses lowest mean Brier over the latest 100 available contracts. Compare it to Paired Raw Market on the same windows. Last choice describes the most recent scored selection. No automatic promotion occurs.
+
+The replay checks depth, spread, quote freshness and entry conditions, then rechecks the same side on a qualifying observation 10–100 seconds later. It uses current slippage and rounded taker fees. Each hypothetical strategy holds at most one unit per ticker to settlement. Shared budgets, stops and partial exits are excluded. Drawdown is measured in USD at settlement. Simulations are excluded from actual paper P&L. The 100 closed paper trade counter is a review milestone, never a trading target.

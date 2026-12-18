@@ -50,6 +50,7 @@ class LiveCandleBuffer:
         self.buffer = None
         self.timeframes = {}
         self.last_refresh = None
+        self.flat_retry_after = None
 
     @staticmethod
     def utc_now():
@@ -588,6 +589,29 @@ class LiveCandleBuffer:
         except (requests.RequestException, ValueError, TypeError, OverflowError, OSError) as exc:
             print("Flat candle recheck unavailable", type(exc).__name__)
 
+    def retry_due(self, boundary):
+        return (
+            self.last_refresh == boundary
+            and self.flat_retry_after is not None
+            and self.flat_retry_after <= self.utc_now()
+            and self.completed_boundary() == boundary
+        )
+
+    def schedule_flat_retry(self, end):
+        # Revisit a provisional flat bar during this minute, without
+        # using a partly formed candle or weakening the V4 input rules.
+        recent = self.buffer.loc[
+            (self.buffer.index >= end - pd.Timedelta(minutes=20))
+            & (self.buffer.index < end)
+        ]
+        self.flat_retry_after = None
+        if recent.high.eq(recent.low).any():
+            now = self.utc_now()
+            self.flat_retry_after = next(
+                (t for t in (end + pd.Timedelta(seconds=s) for s in (30, 50)) if t > now),
+                None,
+            )
+
     def refresh(self):
 
         end = self.completed_boundary()
@@ -615,6 +639,7 @@ class LiveCandleBuffer:
         ]
 
         self.recheck_flat(end)
+        self.schedule_flat_retry(end)
         self.rebuild_timeframes(end)
 
         report = self.quality_report(end)

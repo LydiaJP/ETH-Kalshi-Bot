@@ -327,6 +327,31 @@ def render_page(db):
         if page == "Strategy Lab":
             from src.team_lab import FEATURES, samples, evaluate
 
+            from src.shadow_lab import study as shadow_study
+
+            st.subheader("Forward threshold comparison")
+            st.caption(
+                "Read-only · one unit per model and contract, delayed price and fee check, held to settlement. No strategy changes."
+            )
+            if st.button("Compare settled contracts"):
+                with db:
+                    db.execute("begin")
+                    st.session_state["shadow_study"] = (now, shadow_study(db, now))
+            if "shadow_study" in st.session_state:
+                recorded, result = st.session_state["shadow_study"]
+                st.caption(
+                    f"Snapshot {paper.date(recorded)} · Closed paper trades {result['closed_paper_trades']} / 100 · ETH forecast coverage by ticker-minute"
+                )
+                st.dataframe(pd.DataFrame(result["eth_minutes"]).T)
+                if result["shadow_results"]:
+                    st.dataframe(
+                        pd.DataFrame(result["shadow_results"]), hide_index=True
+                    )
+                    st.caption(
+                        "The prior Brier leader appears after 30 previously settled ETH contracts. Compare over matching periods. The 100-trade milestone is for review only."
+                    )
+                else:
+                    st.info("Waiting for complete forecasts with finalized outcomes.")
             folder = Path("data/team/BTC/minute")
             active = read(folder / "current.json")
             if str(active.get("run", "")).isdigit():

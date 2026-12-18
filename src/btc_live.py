@@ -1,6 +1,7 @@
 """Independent BTC minute model. Public data only, paper promotion is explicit."""
 
 import argparse
+import os
 import hashlib
 import json
 import time
@@ -129,11 +130,23 @@ def fit(markets, raw, out):
     return report
 
 
-def activate(run, paper=False):
+def activate(run, paper=False, expected_sha=None):
+    if (
+        paper
+        and os.environ.get("KALSHI_LIVE_TRADING_ENABLED", "false").strip().lower()
+        != "false"
+    ):
+        raise ValueError("Live trading must be disabled")
+    if expected_sha is not None:
+        current = json.loads((ROOT / "current.json").read_text())
+        if not paper or current.get("run") != run:
+            raise ValueError("Expected current BTC run does not match")
     if not run.isdigit():
         raise ValueError("Expected numeric BTC run ID")
     _, r = load(ROOT / run)
-    if paper and not r["eligible"]:
+    if expected_sha is not None and r["sha256"] != expected_sha:
+        raise ValueError("Expected BTC checksum does not match")
+    if paper and r["eligible"] is not True:
         raise ValueError("BTC validation gate failed. Shadow only.")
     tmp = ROOT / f"{time.time_ns()}.tmp"
     tmp.write_text(json.dumps(dict(run=run, paper=paper)))
@@ -220,9 +233,12 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--paper", metavar="RUN")
     modes.add_argument("--shadow", metavar="RUN")
+    parser.add_argument("--expect-sha")
     args = parser.parse_args()
+    if args.expect_sha is not None and not args.paper:
+        parser.error("--expect-sha requires --paper")
     if args.paper or args.shadow:
-        activate(args.paper or args.shadow, bool(args.paper))
+        activate(args.paper or args.shadow, bool(args.paper), args.expect_sha)
         print("BTC paper" if args.paper else "BTC shadow", args.paper or args.shadow)
     else:
         markets, raw = research.download()

@@ -580,6 +580,8 @@ def cycle(db, k, errors, producer=None, monitor=None):
         errors = errors + ["Settlement"]
     for a, c in k["assets"].items():
         x = items[a] = {"warnings": errors}
+        if a == "ETH":
+            x["retry_version"] = 1
         if not c["enabled"]:
             x["error"] = "Disabled"
             continue
