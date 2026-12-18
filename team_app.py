@@ -1,5 +1,7 @@
 """Private local dashboard for the team worker."""
 
+from contextlib import closing
+
 import streamlit as st
 import plotly.graph_objects as go
 from src.team import *
@@ -16,7 +18,9 @@ h2,h3{color:#dfcafa} .stButton button{border-color:#ef92aa;color:#ffbace}
 </style>""",
     unsafe_allow_html=True,
 )
-db = connect()
+# Bootstrap once per full script run. Never capture a connection in a fragment.
+with closing(connect()):
+    pass
 k = read("team.json")
 pages = [
     "Overview",
@@ -34,7 +38,7 @@ st.sidebar.caption(
 )
 
 
-def query(sql, *args):
+def query(db, sql, *args):
     return pd.read_sql_query(sql, db, params=args)
 
 
@@ -57,6 +61,11 @@ def metrics(values):
 
 @st.fragment(run_every=1)
 def timers():
+    with closing(connect(initialize=False)) as db:
+        render_timers(db)
+
+
+def render_timers(db):
     now = int(time.time())
     groups = {}
     for a in k["assets"]:
@@ -201,6 +210,11 @@ def portfolio(trades, latest, now):
 
 @st.fragment(run_every=5)
 def show():
+    with closing(connect(initialize=False)) as db:
+        render_page(db)
+
+
+def render_page(db):
     now = int(time.time())
     latest = {}
     for a in k["assets"]:
@@ -230,7 +244,7 @@ def show():
             for a in k["assets"]
         )
     )
-    tr = query("select * from trades order by t")
+    tr = query(db, "select * from trades order by t")
     if page == "Overview":
         timers()
         account(now)
@@ -275,7 +289,7 @@ def show():
         if len(assets) == 1:
             tr = tr[tr.a == a]
             f = query(
-                "select * from candles where a=? order by t desc limit 120", a
+                db, "select * from candles where a=? order by t desc limit 120", a
             ).iloc[::-1]
             if len(f):
                 st.plotly_chart(
@@ -324,12 +338,14 @@ def show():
                 st.json(
                     {a: {key: x.get(key) for key in keys} for a, x in latest.items()}
                 )
-        st.dataframe(query("select * from journal order by rowid desc limit 100"))
+        st.dataframe(query(db, "select * from journal order by rowid desc limit 100"))
     elif page == "News Intelligence":
         st.caption(
             "Headline heuristics · close-to-close returns from the minute preceding publication. Empty horizons lack observations."
         )
-        for e in db.execute("select * from news order by published desc limit 30"):
+        for e in db.execute(
+            "select * from news order by published desc limit 30"
+        ).fetchall():
             with st.expander(e["title"]):
                 st.write(
                     str(dt(e["published"])),
@@ -360,6 +376,7 @@ def show():
                 "First eligible observation per settled contract. Hypothetical fills ignore capital constraints. No model promotion."
             )
             f = query(
+                db,
                 """with j as (select a,t,payload,result,row_number() over(partition by ticker order by t,journal.rowid) rn from journal join outcomes on ticker=json_extract(payload,'$.ticker') where json_extract(payload,'$.edge')>=? and json_extract(payload,'$.chief')=1)
    select * from j where rn=1""",
                 threshold,
@@ -409,13 +426,15 @@ def show():
             st.subheader("Drift check · last 30 vs previous 30 contracts")
             st.dataframe(
                 query(
-                    """with f as (select a,t,result,json_extract(payload,'$.prob') p,row_number() over(partition by ticker order by t,journal.rowid) rn from journal join outcomes on ticker=json_extract(payload,'$.ticker') where json_extract(payload,'$.prob') is not null), ranked as (select *,row_number() over(partition by a order by t desc) seq from f where rn=1) select a,avg(case when seq<=30 then (p-result)*(p-result) end) recent_brier,avg(case when seq>30 then (p-result)*(p-result) end) previous_brier from ranked where seq<=60 group by a having count(*)=60"""
+                    db,
+                    """with f as (select a,t,result,json_extract(payload,'$.prob') p,row_number() over(partition by ticker order by t,journal.rowid) rn from journal join outcomes on ticker=json_extract(payload,'$.ticker') where json_extract(payload,'$.prob') is not null), ranked as (select *,row_number() over(partition by a order by t desc) seq from f where rn=1) select a,avg(case when seq<=30 then (p-result)*(p-result) end) recent_brier,avg(case when seq>30 then (p-result)*(p-result) end) previous_brier from ranked where seq<=60 group by a having count(*)=60""",
                 )
             )
             st.subheader("Calibration · first prediction per contract")
             st.dataframe(
                 query(
-                    """with f as (select a,result,json_extract(payload,'$.prob') p,row_number() over(partition by ticker order by t,journal.rowid) rn from journal join outcomes on ticker=json_extract(payload,'$.ticker') where json_extract(payload,'$.prob') is not null) select a,cast(p*10 as integer) decile,count(*) samples,avg(p) forecast,avg(result) observed,avg((p>=0.5)=result) accuracy,avg((p-result)*(p-result)) brier from f where rn=1 group by a,decile"""
+                    db,
+                    """with f as (select a,result,json_extract(payload,'$.prob') p,row_number() over(partition by ticker order by t,journal.rowid) rn from journal join outcomes on ticker=json_extract(payload,'$.ticker') where json_extract(payload,'$.prob') is not null) select a,cast(p*10 as integer) decile,count(*) samples,avg(p) forecast,avg(result) observed,avg((p>=0.5)=result) accuracy,avg((p-result)*(p-result)) brier from f where rn=1 group by a,decile""",
                 )
             )
             portfolio(tr, latest, now)

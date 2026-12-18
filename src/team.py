@@ -26,11 +26,20 @@ def stamp(s):
     return int(d.timestamp())
 
 
-def connect(path=ROOT):
+def connect(path=ROOT, *, initialize=True):
+    """Return a thread-bound connection. The caller owns and closes it."""
     path.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path / "team.db", timeout=10)
     db.row_factory = sqlite3.Row
-    db.executescript("""
+    if not initialize:
+        return db
+    try:
+        # WAL persists on disk. Refresh-only connections skip all schema writes.
+        if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+        with db:
+            db.executescript("""
+ begin immediate;
  create table if not exists journal(t integer,a text,payload text);
  create table if not exists trades(ticker text primary key,a text,t integer,side text,n integer,entry real,fee real,expiry integer,closed integer,exit real,pnl real);
  create table if not exists outcomes(ticker text primary key,result integer,known integer);
@@ -39,6 +48,9 @@ def connect(path=ROOT):
  create table if not exists control(id integer primary key,halt integer);
  insert or ignore into control values(1,0);
  """)
+    except BaseException:
+        db.close()
+        raise
     return db
 
 
