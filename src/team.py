@@ -1,0 +1,452 @@
+"""Local, simulated fills only. Run from repository root."""
+
+import json, sqlite3, time, math, re
+from pathlib import Path
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+from xml.etree import ElementTree
+import requests
+import pandas as pd
+from src.kalshi_client import KalshiClient
+
+ROOT = Path("data/team")
+
+
+def read(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (ValueError, OSError):
+        return {}
+
+
+def stamp(s):
+    d = datetime.fromisoformat(s)
+    if d.tzinfo is None:
+        raise ValueError("timezone missing")
+    return int(d.timestamp())
+
+
+def connect(path=ROOT):
+    path.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path / "team.db", timeout=10)
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+ create table if not exists journal(t integer,a text,payload text);
+ create table if not exists trades(ticker text primary key,a text,t integer,side text,n integer,entry real,fee real,expiry integer,closed integer,exit real,pnl real);
+ create table if not exists outcomes(ticker text primary key,result integer,known integer);
+ create table if not exists news(id text primary key,published integer,seen integer,source text,title text,assets text,category text,sentiment text);
+ create table if not exists candles(a text,t integer,l real,h real,o real,c real,v real,primary key(a,t));
+ create table if not exists control(id integer primary key,halt integer);
+ insert or ignore into control values(1,0);
+ """)
+    return db
+
+
+def candles(db, a):
+    r = requests.get(
+        f"https://api.exchange.coinbase.com/products/{a}-USD/candles",
+        params={"granularity": 60},
+        timeout=6,
+    )
+    r.raise_for_status()
+    now = int(time.time()) // 60 * 60
+    rows = sorted(x for x in r.json() if x[0] < now)
+    if [x[0] for x in rows[-60:]] != list(range(now - 3600, now, 60)):
+        raise ValueError("Missing or stale candles")
+    for t, l, h, o, c, v in rows:
+        if (
+            not all(map(math.isfinite, (l, h, o, c, v)))
+            or not 0 < l <= min(o, c) <= max(o, c) <= h
+            or v < 0
+        ):
+            raise ValueError("Invalid OHLCV")
+    with db:
+        db.executemany(
+            "insert or ignore into candles values(?,?,?,?,?,?,?)",
+            [(a, *x) for x in rows],
+        )
+    return pd.DataFrame(rows[-60:], columns=list("tlhocv")).set_index("t")
+
+
+def technical(f):
+    c = f.c
+    d = c.diff().tail(14)
+    ema = lambda n: c.ewm(span=n, adjust=False).mean().iloc[-1]
+    vol = c.pct_change().tail(15).std()
+    m = c.iloc[-1] / c.iloc[-16] - 1
+    regime = (
+        "Unusual"
+        if abs(m) > 0.03
+        else (
+            "High volatility"
+            if vol > 0.004
+            else (
+                "Low volatility"
+                if vol < 0.0002
+                else (
+                    "Strong uptrend"
+                    if m > 0.005
+                    else "Strong downtrend" if m < -0.005 else "Sideways"
+                )
+            )
+        )
+    )
+    return dict(
+        spot=c.iloc[-1],
+        bar=int(f.index[-1]),
+        regime=regime,
+        momentum=m,
+        volatility=vol,
+        RSI=100 * d.clip(lower=0).sum() / d.abs().sum() if d.abs().sum() else 50,
+        MACD=ema(12) - ema(26),
+        EMA20=ema(20),
+        support=f.l.min(),
+        resistance=f.h.max(),
+        volume=f.v.iloc[-1],
+        candle=(
+            "Doji"
+            if abs(c.iloc[-1] - f.o.iloc[-1]) <= 0.1 * (f.h.iloc[-1] - f.l.iloc[-1])
+            else "Bullish" if c.iloc[-1] > f.o.iloc[-1] else "Bearish"
+        ),
+        direction="UP" if m > 0 else "DOWN" if m < 0 else "FLAT",
+        strength=min(1, abs(m) / (vol * math.sqrt(15) + 1e-10)),
+    )
+
+
+def news(db):
+    errors = []
+    for source, url in [
+        ("Fed", "https://www.federalreserve.gov/feeds/press_all.xml"),
+        ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+        ("BLS", "https://www.bls.gov/feed/bls_latest.rss"),
+        ("SEC", "https://www.sec.gov/newsroom/press-releases.rss"),
+    ]:
+        try:
+            r = requests.get(url, timeout=5)
+            r.raise_for_status()
+            for i in ElementTree.fromstring(r.content).iter("item"):
+                title = i.findtext("title", "").strip()
+                pub = int(parsedate_to_datetime(i.findtext("pubDate")).timestamp())
+                key = re.sub("[^a-z0-9]", "", title.lower())
+                if not key or pub > time.time():
+                    continue
+                match = lambda pattern: bool(re.search(pattern, title, re.I))
+                assets = (
+                    " ".join(
+                        a
+                        for a, p in [
+                            ("BTC", r"bitcoin|\bbtc\b"),
+                            ("ETH", r"ethereum|\beth\b"),
+                        ]
+                        if match(p)
+                    )
+                    or "BTC ETH"
+                )
+                cat = next(
+                    (
+                        k
+                        for k, p in [
+                            ("Commentary", "opinion|analysis|why "),
+                            ("Security", "hack|exploit|breach"),
+                            ("ETF", "etf"),
+                            ("Macro", "inflation|rate|fed|gdp|war"),
+                            ("Regulation", "sec |regulat|lawsuit"),
+                            ("Exchange", "coinbase|binance"),
+                            ("Protocol", "fork|upgrade"),
+                        ]
+                        if match(p)
+                    ),
+                    source,
+                )
+                tone = (
+                    "Bearish"
+                    if match("hack|crash|falls|ban |drops")
+                    else (
+                        "Bullish" if match("approv|rallies|gains|surges") else "Neutral"
+                    )
+                )
+                with db:
+                    db.execute(
+                        "insert or ignore into news values(?,?,?,?,?,?,?,?)",
+                        (key, pub, int(time.time()), source, title, assets, cat, tone),
+                    )
+        except Exception:
+            errors.append(source)
+    return errors
+
+
+def reactions(db, a, event, now):
+    base = event["published"] // 60 * 60
+    prices = dict(
+        db.execute(
+            "select t,c from candles where a=? and t between ? and ? and t+60<=?",
+            (a, base - 60, base + 3600, now),
+        )
+    )
+    if base - 60 not in prices:
+        return {}
+    return {
+        str(n): prices[base + n * 60] / prices[base - 60] - 1
+        for n in (1, 5, 15, 60)
+        if base + n * 60 in prices
+    }
+
+
+def inspect_market(client, a, c, out):
+    client.SERIES_TICKER = c["series"]
+    markets = client.get_open_markets()
+    now = time.time()
+    active = [
+        x
+        for x in markets
+        if x["status"] == "active"
+        and stamp(x["open_time"]) <= now < stamp(x["close_time"])
+    ]
+    if len(active) != 1:
+        raise ValueError("No unique active market")
+    x = active[0]
+    ticker = x["ticker"]
+    start, end = map(stamp, (x["open_time"], x["close_time"]))
+    if (
+        not ticker.startswith(c["series"] + "-")
+        or end - start != 900
+        or x["market_type"] != "binary"
+    ):
+        raise ValueError("Unexpected contract")
+    out.update(
+        ticker=ticker,
+        start=start,
+        end=end,
+        next=min(
+            (stamp(y["open_time"]) for y in markets if stamp(y["open_time"]) >= end),
+            default=None,
+        ),
+    )
+    before = int(time.time())
+    book = client.get("/markets/" + ticker + "/orderbook")["orderbook_fp"]
+    for side, key in [("UP", "no_dollars"), ("DOWN", "yes_dollars")]:
+        bid, size = max((float(b), float(q)) for b, q in book[key])
+        if not 0 < bid < 1 or not math.isfinite(size) or size <= 0:
+            raise ValueError("Bad depth")
+        out[side] = round(1 - bid, 6)
+        out[side + "Depth"] = int(size)
+    out.update(spread=round(out["UP"] + out["DOWN"] - 1, 6), quoted=before)
+
+
+def forecast(a, c, x, now, limits):
+    p = read(c["prediction"])
+    if not p or p.get("ticker") != x["ticker"]:
+        raise ValueError("No matching model output")
+    if not (
+        p.get("ready") is True
+        and p.get("prediction_parity_passed") is True
+        and p.get("live_trading_enabled") is False
+        and p.get("mode") == "paper"
+        and p.get("asset", "ETH") == a
+        and p.get("missing_features") == 0
+        and stamp(p["contract_start"]) == x["start"]
+        and stamp(p["contract_end"]) == x["end"]
+        and x["start"] <= stamp(p["decision_time"]) <= stamp(p["timestamp"]) <= now
+        and now - stamp(p["timestamp"]) <= limits["prediction_age"]
+        and 0 <= now - stamp(p["kalshi_received_at"]) <= limits["prediction_age"]
+    ):
+        raise ValueError("Prediction failed quality checks")
+    prob = float(p["probability_selected"])
+    if not 0 < prob < 1:
+        raise ValueError("Invalid probability")
+    x.update(prob=prob, model=p["selected_model"], predicted=stamp(p["timestamp"]))
+    if not (0.5 <= c["probability"] <= 1 and 0 <= c["edge"] <= 1):
+        raise ValueError("Invalid thresholds")
+    n = limits["contracts"]
+    choices = []
+    for side, q in [("UP", prob), ("DOWN", 1 - prob)]:
+        price = x[side] + limits["slippage"]
+        fee = math.ceil(100 * limits["fee_rate"] * n * price * (1 - price)) / 100
+        choices.append((q - price - fee / n, side, q, price, fee))
+    edge, side, q, price, fee = max(choices)
+    x.update(edge=edge, side=side, price=price, fee=fee, n=n)
+    if q < c["probability"] or edge < c["edge"]:
+        raise ValueError("Insufficient probability or net edge")
+    if x.get("news", {}).get("category") == "Security":
+        raise ValueError("Recent security headline • review")
+    if x.get("direction") not in (None, side, "FLAT") and x.get("strength", 0) > 0.85:
+        raise ValueError("Strong technical disagreement")
+    if "Settlement" in x.get("warnings", []):
+        raise ValueError("Settlement sync unavailable")
+    x["chief"] = True
+
+
+def veto(db, x, k, now):
+    if db.execute("select halt from control").fetchone()[0]:
+        return "Emergency stop"
+    if (
+        any(
+            type(v) not in (int, float) or not math.isfinite(v) or v < 0
+            for key, v in k.items()
+            if key != "assets"
+        )
+        or type(k["loss_streak"]) != int
+        or k["loss_streak"] < 1
+    ):
+        return "Invalid risk configuration"
+    if x.get("chief") is not True:
+        return x.get("error", "No approval")
+    if not (
+        0 <= now - x["quoted"] <= k["max_age"]
+        and 0 <= now - x["predicted"] <= k["prediction_age"]
+        and 60 <= now - x["bar"] < 120
+        and x["start"] <= now < x["end"] - k["min_seconds"]
+    ):
+        return "Stale or closing"
+    if not 0 <= x["spread"] <= k["max_spread"] or x["regime"] == "Unusual":
+        return "Market conditions"
+    n = x["n"]
+    if (
+        type(n) != int
+        or not 0 < n <= x[x["side"] + "Depth"]
+        or not 0 < x["price"] < 1
+        or not 0 <= x["fee"] < 1
+    ):
+        return "Size or depth"
+    if db.execute("select 1 from trades where ticker=?", (x["ticker"],)).fetchone():
+        return "Duplicate"
+    rows = db.execute("select * from trades order by closed desc,rowid desc").fetchall()
+    day = now // 86400 * 86400
+    cost = n * x["price"] + x["fee"]
+    exposure = sum(r["n"] * r["entry"] + r["fee"] for r in rows if not r["closed"])
+    total = sum(r["pnl"] or 0 for r in rows)
+    daily = sum(r["pnl"] for r in rows if (r["closed"] or 0) >= day)
+    if cost > k["position"] or exposure + cost > min(
+        k["exposure"], k["paper_cash"] + total
+    ):
+        return "Budget"
+    if exposure + cost > min(k["daily_loss"] + daily, k["total_loss"] + total):
+        return "Loss budget"
+    if sum(r["t"] >= day for r in rows) >= k["daily_orders"]:
+        return "Activity cap"
+    s = k["loss_streak"]
+    if len(rows) >= s and all((r["pnl"] or 0) < 0 for r in rows[:s]):
+        return "Loss streak"
+    return None
+
+
+def decide(db, items, k, now):
+    with db:
+        db.execute("begin immediate")
+        now = max(now, int(time.time()))
+        winner = False
+        for a, x in sorted(
+            items.items(), key=lambda i: i[1].get("edge", -1), reverse=True
+        ):
+            reason = veto(db, x, k, now)
+            x["risk"] = reason or "Approved"
+            x["decision"] = "NO TRADE"
+            if not reason and not winner:
+                db.execute(
+                    "insert into trades values(?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
+                    (
+                        x["ticker"],
+                        a,
+                        now,
+                        x["side"],
+                        x["n"],
+                        x["price"],
+                        x["fee"],
+                        x["end"],
+                    ),
+                )
+                x["decision"] = "Paper " + x["side"]
+                winner = True
+            elif not reason:
+                x["reason"] = "Lower ranked"
+            db.execute(
+                "insert into journal values(?,?,?)",
+                (now, a, json.dumps(x, allow_nan=False)),
+            )
+
+
+def settle(db, client):
+    for (ticker,) in db.execute(
+        """select distinct json_extract(payload,'$.ticker') from journal where json_extract(payload,'$.end')<=? and json_extract(payload,'$.RSI') is not null except select ticker from outcomes""",
+        (time.time(),),
+    ).fetchall():
+        m = client.get_market(ticker)
+        if (
+            m.get("ticker") != ticker
+            or m.get("status") != "finalized"
+            or m.get("result") not in ("yes", "no")
+        ):
+            continue
+        up = int(m["result"] == "yes")
+        now = int(time.time())
+        with db:
+            db.execute(
+                "insert or ignore into outcomes values(?,?,?)", (ticker, up, now)
+            )
+            db.execute(
+                """update trades set closed=?,exit=(side=?),pnl=round(n*((side=?)-entry)-fee,6) where ticker=? and closed is null""",
+                (now, *(["UP" if up else "DOWN"] * 2), ticker),
+            )
+
+
+def cycle(db, k, errors):
+    client = KalshiClient()
+    items = {}
+    returns = {}
+    try:
+        settle(db, client)
+    except Exception:
+        errors = errors + ["Settlement"]
+    for a, c in k["assets"].items():
+        x = items[a] = {"warnings": errors}
+        if not c["enabled"]:
+            x["error"] = "Disabled"
+            continue
+        try:
+            inspect_market(client, a, c, x)
+            f = candles(db, a)
+            returns[a] = f.c.pct_change()
+            x.update(technical(f))
+            now = int(time.time())
+            e = db.execute(
+                "select * from news where assets like ? and published>? and seen<=? order by published desc limit 1",
+                ("%" + a + "%", now - 900, now),
+            ).fetchone()
+            if e and e["source"] not in errors:
+                x["news"] = dict(e)
+                peers = db.execute(
+                    "select * from news where category=? and seen<? and published<? and assets like ? order by published desc limit 50",
+                    (e["category"], e["seen"], e["published"], "%" + a + "%"),
+                ).fetchall()
+                history = pd.DataFrame([reactions(db, a, p, e["seen"]) for p in peers])
+                x["historical_mean"] = history.mean().to_dict()
+                x["samples"] = history.count().to_dict()
+            forecast(a, c, x, now, k)
+        except Exception as exc:
+            x["error"] = str(exc) if type(exc) == ValueError else type(exc).__name__
+    if {"ETH", "BTC"} <= returns.keys():
+        b, e = returns["BTC"], returns["ETH"]
+        for x in items.values():
+            x["cross"] = {
+                key: float(v)
+                for key, v in dict(
+                    correlation=b.corr(e),
+                    recent=b.tail(15).corr(e),
+                    BTC_leads=b.shift().corr(e),
+                    ETH_leads=e.shift().corr(b),
+                    divergence=b.tail(5).sum() - e.tail(5).sum(),
+                ).items()
+                if math.isfinite(v)
+            }
+    decide(db, items, k, int(time.time()))
+
+
+if __name__ == "__main__":
+    db = connect()
+    due = 0
+    while True:
+        if time.time() >= due:
+            errors = news(db)
+            due = time.time() + 120
+        cycle(db, json.loads(Path("team.json").read_text()), errors)
+        time.sleep(10)
