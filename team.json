@@ -4,19 +4,18 @@
       "enabled": true,
       "series": "KXETH15M",
       "edge": 0.05,
-      "probability": 0.65,
+      "probability": 0.75,
       "prediction": "data/live/predictions/latest_prediction.json"
     },
     "BTC": {
       "enabled": true,
       "series": "KXBTC15M",
       "edge": 0.07,
-      "probability": 0.68,
+      "probability": 0.75,
       "prediction": "data/team/BTC/prediction.json"
     }
   },
   "paper_cash": 50,
-  "exposure": 2,
   "daily_loss": 3,
   "total_loss": 5,
   "loss_streak": 3,
@@ -30,9 +29,13 @@
   "size_pct": 10,
   "stop_pct": 50,
   "compound": true,
-  "max_positions": 2,
+  "max_positions": 4,
   "drawdown_pct": 10,
   "news_enabled": true,
   "news_seconds": 120,
-  "refresh_seconds": 5
+  "refresh_seconds": 5,
+  "max_per_asset": 2,
+  "portfolio_pct": 35,
+  "asset_pct": 20,
+  "correlated_pct": 20
 }

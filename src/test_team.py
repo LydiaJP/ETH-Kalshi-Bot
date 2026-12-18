@@ -28,7 +28,7 @@ class TeamTests(unittest.TestCase):
             UPDepth=1,
             spread=0.02,
             regime="Sideways",
-            prob=0.72,
+            prob=0.82,
             RSI=50,
         )
 

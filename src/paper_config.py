@@ -9,7 +9,10 @@ LIMITS = {
     "size_pct": (0.01, 100),
     "stop_pct": (0.01, 100),
     "drawdown_pct": (0.01, 100),
-    "exposure": (0.01, 1_000_000),
+    "portfolio_pct": (0.01, 100),
+    "asset_pct": (0.01, 100),
+    "correlated_pct": (0.01, 100),
+    "max_per_asset": (1, 20),
     "daily_loss": (0.01, 1_000_000),
     "total_loss": (0.01, 1_000_000),
     "loss_streak": (1, 100),
@@ -45,6 +48,7 @@ def normalize_fields(values, fields):
 
 def normalize(k):
     normalize_fields(k, LIMITS)
+    normalize_fields(k, {"exposure": (0.01, 1000000)})
     normalize_fields(k, {"news_seconds": (60, 3600), "refresh_seconds": (2, 30)})
     for cfg in k["assets"].values():
         normalize_fields(cfg, THRESHOLDS)
@@ -61,6 +65,8 @@ def errors(k):
     ):
         yield "paper mode required with live trading disabled"
     yield from check(k, LIMITS)
+    if "exposure" in k:
+        yield from check(k, {"exposure": (0.01, 1000000)})
     for asset, cfg in k["assets"].items():
         if type(cfg.get("enabled")) is not bool:
             yield asset + ".enabled must be boolean"

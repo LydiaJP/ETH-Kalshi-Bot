@@ -2,6 +2,7 @@
 
 from contextlib import closing
 
+import os
 import streamlit as st
 import plotly.graph_objects as go
 from src.team import *
@@ -189,6 +190,19 @@ def render_page(db):
             for a in k["assets"]
         )
     )
+    if os.getenv("PAPER_CONTAINER") == "1":
+        with open("/proc/uptime") as f:
+            hours = int(float(f.read().split()[0]) // 3600)
+        st.caption(
+            f"Cloud dashboard online · Linux uptime {hours} h · Private access only"
+        )
+    started = max((x.get("worker_started", 0) for x in latest.values()), default=0)
+    scan = max((x.get("stop_scan") or 0 for x in latest.values()), default=0)
+    if started:
+        st.caption(
+            f"Worker uptime {int((now-started)//60)} min · Stop scan "
+            + (f"{int(now-scan)}s ago" if scan else "pending")
+        )
     if page == "Settings":
         paper.settings(db, k, wallet.state(db, k, now))
         return

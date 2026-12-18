@@ -13,6 +13,7 @@ class WalletTests(unittest.TestCase):
         self.db = team.connect(self.root)
         self.addCleanup(self.db.close)
         self.k = team.read("team.json")
+        self.k["exposure"] = 2  # Regression coverage for saved legacy dollar limits
         self.t = int(time.time())
         self.ticker = "KXETH15M-X"
 

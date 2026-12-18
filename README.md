@@ -3,6 +3,37 @@
 This branch adds a local paper worker and a Streamlit dashboard. **Paper mode is the only execution mode in src.team.** It has no live order route. No credentials are needed for the steps below. Keep .env, private keys, models and account snapshots out of Git. Run one worker and keep the dashboard private.
 
 
+## Concurrent paper trading
+
+[Cloud deployment and backup guide](CLOUD.md) · [Paper comparisons](#paired-execution-check)
+
+The worker evaluates both markets each cycle. It ranks proposals by estimated net edge divided by entry price plus fee and spread. It reserves a share of remaining capacity for competing proposals when possible. Inside one SQLite write transaction each fill updates available cash, marked equity, fees, loss capacity and exposure before the next decision. Trades are unique by ticker. An opposite position in the same asset is blocked. Orders use visible top depth on both sides. Unfilled entry quantity is discarded. Exits run independently of entry approval.
+
+New accounts use 4 total positions, 2 per asset, 35% of marked equity combined and 20% per asset. An additional 20% combined ceiling applies when recent or full sample return correlation adjusted for trade direction reaches 0.70 or either estimate is missing. Entry basis includes fees. These are entry caps, so later equity declines can increase exposure percentages. Missing executable marks block new entries. Thin books and gaps can prevent a stop or worsen its price.
+
+Existing accounts keep their cash, trades, history and saved ceilings. In Settings check open positions, percentages and both confidence fields. Old saved floors below the new default are raised to 75% in memory. To adopt the percentage-only profile set open positions to 4 and per asset to 2, set 35 / 20 / 20, uncheck the additional USD ceiling, and explicitly SAVE. Leave archive/reset unchecked. Existing stops retain their original terms.
+
+One independent validated forecast per asset can enter per cycle. Overlapping ETH tickers prioritize untraded windows. BTC requires a matching independent prediction file. Normal 15-minute markets often have only one active ticker per asset. Four slots require four distinct opportunities. The 75% screen uses the selected direction probability. Raw Market is a benchmark, and its calibration and profitability are unproven. Model selection and private weights are unchanged.
+
+### Paired execution check
+
+Run `python -m src.paper_compare` from the repository root. Both arms use separate temporary $50 ledgers with identical synthetic 12-window signals, spreads, fee rounding, slippage, depth, partial stops, settlement and daily order limits. Outcomes are applied after entries. This tests allocation, not forecast quality. No actual holdout returns are inferred.
+
+| Metric | One slot | Four slots |
+|---|---:|---:|
+| Net including fees | +$1.61 | −$2.28 |
+| Fees | $0.61 | $0.56 |
+| Trades / skipped signals | 12 / 12 | 12 / 12 |
+| Win rate | 75% | 58.33% |
+| Maximum observed drawdown | 7.32% | 7.16% |
+| Profit factor | 1.28 | 0.66 |
+| Mean net return on entry cost | 19.91% | −3.59% |
+| Mean exposure after entry decisions | 3.37% | 2.73% |
+| Windows with both assets losing | 0 | 1 |
+| Mean window return / standard deviation | 0.110 | −0.179 |
+
+The multi-position arm used up its daily entries earlier. The ratio is unannualized and drawdown only reflects observed marks. The synthetic inputs were chosen to exercise risks. Collect forward evidence before drawing strategy conclusions.
+
 ## Shared paper portfolio · Windows update
 
 Stop prior versions first. Keep the old data directory, credentials and model files in place. Close every worker and Streamlit process that uses this checkout. For an optional external backup, copy the complete data/team folder after stopping all processes. Do not run an older worker against the upgraded ledger.
@@ -48,7 +79,7 @@ $env:KALSHI_LIVE_TRADING_ENABLED = 'false'
 $LASTEXITCODE
 ```
 
-The command runs simulated V4, order, stop and accounting tests with temporary databases, then opens the existing ledger read-only. It reports any field the previous validator would have rejected, its type and source. Saved dashboard settings override team.json. Numeric settings are normalized in memory. Invalid limits still block both assets. A $50 account targets $5 at 10% sizing but the $2 combined exposure cap includes entry fees. Daily, total and drawdown loss budgets can reduce size further.
+The command runs simulated V4, order, stop and accounting tests with temporary databases, then opens the existing ledger read-only. It reports any field the previous validator would have rejected, its type and source. Saved dashboard settings override team.json. Numeric settings are normalized in memory. Invalid limits still block both assets. A $50 account targets $5 at 10% sizing before exposure and loss limits including entry fees. Daily, total and drawdown loss budgets can reduce size further.
 
 Exit 0 means the isolated tests passed and there is recent worker and stop scan evidence plus complete V4 observations across three consecutive ETH contracts including the current one. Exit 2 means more ETH evidence is needed. Retry several minutes into the third contract or later. Exit 1 indicates a failed check, halt, missing marks or stale worker. Check individual decisions. Insufficient edge can be normal. BTC needs independent model output. This check does not require a fill, confirm BTC readiness or guarantee a stop price.
 
@@ -63,8 +94,8 @@ To block new entries, run the following in terminal 3. Check HALTED and inspect 
 
 * On first database initialization the existing team trades table becomes archived_trades_0 in the same SQLite transaction. Its open trades are frozen in the archive. The full journal, outcomes, news, candles and legacy ETH databases remain intact. Settings provides archive access. Never delete the database to restart.
 * One $50 account serves BTC and ETH. Available cash is initial cash plus signed cash changes and gross exit proceeds minus entry principal and all actual simulated fees. There are no pending entry reservations. Equity adds remaining contracts at the last complete fresh top bid. An unknown mark hides equity and blocks new positions. Marks exclude future exit fees. The chart tracks changes at observed marks, so an intrapoll peak or drawdown can be missed.
-* Budget is 10% of available cash rounded down to cents. With compounding off the sizing base is original starting cash, capped at available cash. The $5 starting budget is a ceiling. The retained $2 combined exposure cap, full-loss budgets and depth can reduce it further. Entries round up to cents after slippage, exits down. Fees round up per fill. The existing one-unit signal screen is followed by whole-contract sizing inside a serialized transaction.
-* Defaults include two concurrent positions, $3 Eastern daily loss, $5 cumulative loss, 10% cash-flow-adjusted peak drawdown, three consecutive losses and 12 entries per Eastern day. Full remaining cost counts against loss capacity. Defaults also include a 4-cent maximum spread, 1-cent slippage, 0.07 fee coefficient, 60-second closing buffer, 20-second quote age and 90-second prediction age. ETH minimum probability and edge are 65% and 5 cents. BTC uses 68% and 7 cents. Stale or missing model data cannot authorize an entry.
+* Budget is 10% of available cash rounded down to cents. With compounding off the sizing base is original starting cash, capped at available cash. The $5 starting budget is a ceiling. The combined percentage cap, full-loss budgets and depth can reduce it further. Entries round up to cents after slippage, exits down. Fees round up per fill. The existing one-unit signal screen is followed by whole-contract sizing inside a serialized transaction.
+* Defaults include four concurrent positions, $3 Eastern daily loss, $5 cumulative loss, 10% cash-flow-adjusted peak drawdown, three consecutive losses and 12 entries per Eastern day. Full remaining cost counts against loss capacity. Defaults also include a 4-cent maximum spread, 1-cent slippage, 0.07 fee coefficient, 60-second closing buffer, 20-second quote age and 90-second prediction age. ETH minimum probability and edge are 75% and 5 cents. BTC uses 75% and 7 cents. Stale or missing model data cannot authorize an entry.
 * The independent worker loop checks held-side executable bids, then waits two seconds between scans. API timeouts and sequential requests can delay scans. It targets 50% loss of original entry principal before fees. A crossed target latches the exit for the remaining quantity. A new partial fill requires fresh bid capacity. Unchanged top depth at the same price is not reused. Thin books, gaps, rejected requests, slippage and fees can produce larger losses. Only the top level is simulated. At expiration the worker waits for a finalized YES or NO. There is no real order endpoint.
 * Settings changes require typing SAVE. The saved stop applies to new entries. To change initial cash or reset, be flat, select archive and type RESET. This archives the active trades, starts a new account and halts entries. Previous flows, equity points and exits remain keyed to the old account. No history deletion control exists. Deposits, withdrawals and signed adjustments require confirmation and a flat portfolio. Cash changes are excluded from trading P&L.
 * Performance uses America/New_York and Monday weeks. Net is change in cash-flow-adjusted equity, using the last observed mark before the period. Unrealized change equals net less realized exit gains. Returns are simple contributions against opening shared equity, without cash-flow timing weights. Partial exits allocate entry costs to realized results. A mixed close shows its final reason and the underlying fills. Research describes observed results and has no permission to change risk settings.

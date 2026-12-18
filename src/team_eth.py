@@ -45,6 +45,7 @@ def waiting(features):
 
 class EthProducer:
     def __init__(self):
+        self.seen = frozenset()
         self.engine = None
         self.state = (None, "ETH V4 loading model and checking parity")
         self.lock = Lock()
@@ -61,6 +62,7 @@ class EthProducer:
 
     def refresh(self):
         features = self.engine.feature_engine
+        features.kalshi_buffer.seen = self.seen
         record = self.engine.refresh()
         if record is not None:
             missing = (

@@ -1,0 +1,48 @@
+x-paper: &paper
+  image: kalshi-paper:local
+  build: .
+  environment:
+    KALSHI_LIVE_TRADING_ENABLED: "false"
+    PAPER_CONTAINER: "1"
+  restart: unless-stopped
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp
+    - /home/paper/.streamlit:uid=10001,gid=10001
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+services:
+  worker:
+    <<: *paper
+    command: ["worker"]
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models:ro
+      - ./logs:/app/logs
+    healthcheck:
+      test: ["CMD","python","cloud.py","health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+  dashboard:
+    <<: *paper
+    command: ["dashboard"]
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    ports: ["127.0.0.1:8501:8501"]
+    depends_on:
+      worker:
+        condition: service_started
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request as u; u.urlopen('http://127.0.0.1:8501/_stcore/health',timeout=4)"]
+      interval: 30s
+      timeout: 8s
+      retries: 3

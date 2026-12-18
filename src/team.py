@@ -254,6 +254,19 @@ def inspect_market(client, a, c, out):
         if x["status"] == "active"
         and stamp(x["open_time"]) <= now < stamp(x["close_time"])
     ]
+    if len(active) > 1:
+        if a == "BTC":
+            ticker = read(c["prediction"]).get("ticker")
+            active = [m for m in active if m["ticker"] == ticker]
+        else:
+            active = sorted(
+                active,
+                key=lambda m: (
+                    m["ticker"] in c.get("seen", ()),
+                    stamp(m["close_time"]),
+                    m["ticker"],
+                ),
+            )[:1]
     if len(active) != 1:
         raise ValueError("No unique active market")
     x = active[0]
@@ -348,7 +361,7 @@ def forecast(a, c, x, now, limits, producer=None):
     x["chief"] = True
 
 
-def veto(db, x, k, now):
+def veto(db, x, k, now, slots=1):
     if db.execute("select halt from control").fetchone()[0]:
         return "Emergency stop"
     problem = next(paper_config.errors(k), None)
@@ -389,7 +402,7 @@ def veto(db, x, k, now):
         x["price"] = x[x["side"]] + k["slippage"]
     if not k["assets"][x["asset"]]["enabled"]:
         return "Disabled"
-    return wallet.size(db, x, k, now)
+    return wallet.size(db, x, k, now, slots)
 
 
 def decide(db, items, k, now):
@@ -398,10 +411,16 @@ def decide(db, items, k, now):
         now = max(now, int(time.time()))
         k = wallet.config(db, k)
         summary = wallet.state(db, k, now) if not any(paper_config.errors(k)) else None
-        winner = False
-        for a, x in sorted(
-            items.items(), key=lambda i: i[1].get("edge", -1), reverse=True
-        ):
+
+        def rank(item):
+            x = item[1]
+            # Estimated net return per dollar at risk, discounted for spread.
+            return x.get("edge", -1) / max(
+                0.01, x.get("price", 1) + x.get("fee", 0) + x.get("spread", 0)
+            )
+
+        pending = sum(x.get("chief") is True for x in items.values())
+        for a, x in sorted(items.items(), key=rank, reverse=True):
             x.update(asset=a, account=wallet.account(db)["id"])
             if summary:
                 x.update(
@@ -413,15 +432,19 @@ def decide(db, items, k, now):
                 x.pop("prob")
                 x["chief"] = False
                 x["error"] = "Invalid probability"
-            reason = veto(db, x, k, now)
+            slots = (
+                min(pending, k["max_positions"] - len(summary["opened"]))
+                if summary
+                else 1
+            )
+            reason = veto(db, x, k, now, slots)
+            pending -= int(x.get("chief") is True)
             x["risk"] = reason or "Approved"
             x["decision"] = "NO TRADE"
-            if not reason and not winner:
+            if not reason:
                 wallet.enter(db, a, x, k, now)
                 x["decision"] = "Paper " + x["side"]
-                winner = True
-            elif not reason:
-                x["reason"] = "Lower ranked"
+                summary = wallet.state(db, k, now)
             db.execute(
                 "insert into journal values(?,?,?)",
                 (now, a, json.dumps(x, allow_nan=False)),
@@ -464,6 +487,17 @@ def cycle(db, k, errors, producer=None, monitor=None):
             x["error"] = "Disabled"
             continue
         try:
+            if a == "ETH":
+                seen = frozenset(
+                    row[0]
+                    for row in db.execute(
+                        "select ticker from trades where a='ETH' and expiry>?",
+                        (time.time(),),
+                    )
+                )
+                c = dict(c, seen=seen)
+                if producer is not None:
+                    producer.seen = seen
             inspect_market(client, a, c, x)
             f = candles(db, a)
             returns[a] = f.c.pct_change()
@@ -502,6 +536,7 @@ def cycle(db, k, errors, producer=None, monitor=None):
     if monitor is not None:
         for item in items.values():
             item["stop_scan"] = monitor.last_scan
+            item["worker_started"] = monitor.started
     decide(db, items, k, int(time.time()))
 
 
@@ -593,6 +628,7 @@ def main(argv=None):
         )
     if args.diagnose_eth:
         return diagnose(read("team.json"))
+    started = int(time.time())
     producer = None
     monitor = None
     db = connect()
@@ -614,12 +650,22 @@ def main(argv=None):
             if not due:
                 if not args.once:
                     monitor = wallet.Monitor(connect, lambda: read("team.json"))
+                    monitor.started = started
                     monitor.thread.start()
                 print(
                     "PAPER ONLY | live orders disabled | starting public data checks",
                     flush=True,
                 )
+            if (
+                producer is not None
+                and not args.once
+                and not producer.thread.is_alive()
+                and time.time() >= retry_at
+            ):
+                producer.close()
+                producer = None
             if producer is None and config["assets"].get("ETH", {}).get("enabled"):
+                retry_at = time.time() + 300
                 producer = EthProducer()
                 if args.once:
                     producer.run(once=True)

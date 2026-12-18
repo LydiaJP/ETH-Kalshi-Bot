@@ -75,6 +75,12 @@ def config(db, base, *, raw=False):
         sym: {**c, **updated.get("assets", {}).get(sym, {})}
         for sym, c in base["assets"].items()
     }
+    # Keep stricter local floors when loading pre-concurrency dashboard saves.
+    if "portfolio_pct" not in updated and not raw:
+        for sym, cfg in out["assets"].items():
+            floor = cfg.get("probability")
+            if type(floor) in (int, float) and 0.5 <= floor <= 1:
+                cfg["probability"] = max(base["assets"][sym]["probability"], floor)
     return out if raw else normalize(out)
 
 
@@ -210,7 +216,31 @@ def adjust(db, k, amount, reason, confirmed):
         record(db, k, now)
 
 
-def size(db, x, k, now):
+def limits(s, k):
+    def fraction(key):
+        return int(Decimal(s["equity"] or 0) * Decimal(str(k[key])) / 100)
+
+    total = fraction("portfolio_pct")
+    if "exposure" in k:
+        total = min(total, cents(k["exposure"]))
+    return total, fraction("asset_pct"), fraction("correlated_pct")
+
+
+def linked(x, r):
+    if r["a"] == x["asset"]:
+        return False
+    cross = x.get("cross", {})
+    samples = [cross.get(key) for key in ("correlation", "recent")]
+    # Unknown correlation is treated as joint loss risk.
+    return any(
+        v is None
+        or not math.isfinite(v)
+        or (v if x["side"] == r["side"] else -v) >= 0.7
+        for v in samples
+    )
+
+
+def size(db, x, k, now, slots=1):
     s = state(db, k, now)
     x.update(
         cash_before=s["cash"] / 100,
@@ -242,7 +272,23 @@ def size(db, x, k, now):
     streak = k["loss_streak"]
     if len(closed) >= streak and all(r["realized"] < 0 for r in closed[:streak]):
         return "Loss streak"
-    cap = min(s["budget"], cents(k["exposure"]) - s["exposure"], s["cash"])
+    same = [r for r in s["opened"] if r["a"] == x["asset"]]
+    if len(same) >= k["max_per_asset"]:
+        return "Asset position limit"
+    if any(r["side"] != x["side"] for r in same):
+        return "Conflicting position"
+    total, asset, joint = limits(s, k)
+    cap = min(
+        s["budget"],
+        total - s["exposure"],
+        s["cash"],
+        asset - sum(r["basis"] for r in same),
+    )
+    if any(linked(x, r) for r in s["opened"]):
+        cap = min(cap, joint - s["exposure"])
+        if cap <= 0:
+            return "Correlated exposure"
+    x["remaining_cap"] = cap / 100
     losses = (
         min(
             cents(k["daily_loss"]) + daily,
@@ -256,15 +302,37 @@ def size(db, x, k, now):
     p = math.ceil(x["price"] * 100 - 1e-8)
     if not 0 < p < 100:
         return "Invalid entry"
+    # Reserve a fair share for other candidates without increasing any limit.
+    if slots > 1 and min(total - s["exposure"], losses) // slots >= p + fee(1, p, k):
+        cap = min(cap, min(total - s["exposure"], losses) // slots)
     maximum = min(int(x[x["side"] + "Depth"]), min(cap, losses) // p)
     for n in range(maximum, 0, -1):
         charge = fee(n, p, k)
+        if "UP" in x and "DOWN" in x:
+            other = "DOWN" if x["side"] == "UP" else "UP"
+            bid = round(1 - x[other], 6)
+            if (
+                not 0 < bid < 1
+                or n > x[other + "Depth"]
+                or bid * 100 <= p * (1 - k["stop_pct"] / 100)
+            ):
+                continue
+            # Enforce caps on projected equity after crossing the book too.
+            projected = s["equity"] - n * p - charge + round(bid * 100 * n)
+            t, a, j = limits({"equity": projected}, k)
+            cost = n * p + charge
+            if (
+                cost + s["exposure"] > t
+                or cost + sum(r["basis"] for r in same) > a
+                or (any(linked(x, r) for r in s["opened"]) and cost + s["exposure"] > j)
+            ):
+                continue
         if n * p + charge > min(cap, losses):
             continue
         q = x["prob"] if x["side"] == "UP" else 1 - x["prob"]
         edge = q - (n * p + charge) / 100 / n
         cfg = k["assets"][x["asset"]]
-        if q < cfg["probability"] or edge < cfg["edge"]:
+        if q < cfg["probability"] or edge <= 0 or edge < cfg["edge"]:
             return "Insufficient net edge"
         x.update(n=n, price=p / 100, fee=charge / 100, edge=edge)
         return None
@@ -275,7 +343,8 @@ def enter(db, a, x, k, now):
     n = x["n"]
     cost = round(n * x["price"] * 100)
     fee_paid = round(x["fee"] * 100)
-    reason = f"{x.get('model','Forecast')} · UP {x['prob']:.1%} · edge {x['edge']:.2%} · {x['regime']}"
+    confidence = x["prob"] if x["side"] == "UP" else 1 - x["prob"]
+    reason = f"{x['side']} confidence {confidence:.1%} · {x.get('model','Forecast')} · UP {x['prob']:.1%} · edge {x['edge']:.2%} · {x['regime']}"
     db.execute(
         """insert into trades(ticker,a,t,side,n,entry,fee,expiry,qty,basis,cost,paid,before_cash,budget,size,stop,reason,status)
     values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Awaiting book')""",
@@ -299,6 +368,13 @@ def enter(db, a, x, k, now):
             reason,
         ),
     )
+    if "UP" in x and "DOWN" in x:
+        other = "DOWN" if x["side"] == "UP" else "UP"
+        db.execute(
+            "update trades set bid=?,depth=?,marked=?,status='Entry book' where ticker=?",
+            (round(1 - x[other], 6), x[other + "Depth"], x["quoted"], x["ticker"]),
+        )
+        record(db, k, now)
 
 
 def close_part(db, r, n, price, charge, reason, now, k):

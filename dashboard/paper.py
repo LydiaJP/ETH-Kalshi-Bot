@@ -27,6 +27,27 @@ def metrics(pairs):
 
 
 def overview(s, k):
+    if s["equity"] and s["equity"] > 0:
+        metrics(
+            {
+                label: pct(
+                    sum(
+                        r["basis"]
+                        for r in s["opened"]
+                        if asset is None or r["a"] == asset
+                    )
+                    / s["equity"]
+                )
+                for label, asset in [
+                    ("Total exposure", None),
+                    ("BTC exposure", "BTC"),
+                    ("ETH exposure", "ETH"),
+                ]
+            }
+        )
+    st.caption(
+        f"Open {len(s['opened'])}/{k['max_positions']} · Up to {k['max_per_asset']} per asset · Portfolio {k['portfolio_pct']}% · Asset {k['asset_pct']}% · Correlated {k['correlated_pct']}%"
+    )
     st.subheader("Paper trading account")
     st.caption(
         f"Shared BTC + ETH  ·  #{s['id']}  ·  Opened {date(s['created'])}  ·  USD"
@@ -65,7 +86,7 @@ def overview(s, k):
         }
     )
     st.caption(
-        f"Entry turnover {usd(s['turnover'])} · Cash adjustments {usd(s['flows'])} · Open cost {usd(s['exposure'])} of {usd(wallet.cents(k['exposure']))} · No resting entry orders. Budget is before risk and liquidity limits."
+        f"Entry turnover {usd(s['turnover'])} · Cash adjustments {usd(s['flows'])} · Open cost {usd(s['exposure'])} of {usd(wallet.limits(s,k)[0]) if s['equity'] is not None else 'unknown'} · No resting entry orders. Budget is before risk and liquidity limits."
     )
     if s["equity"] is None:
         st.warning(
@@ -307,7 +328,10 @@ def settings(db, k, s):
             ("size_pct", "Position %", 0.01, 100.0),
             ("stop_pct", "Loss target %", 0.01, 100.0),
             ("max_positions", "Open positions", 1, 20),
-            ("exposure", "Combined exposure USD", 0.01, 1000000.0),
+            ("max_per_asset", "Positions per asset", 1, 20),
+            ("portfolio_pct", "Total exposure %", 0.01, 100.0),
+            ("asset_pct", "Per asset %", 0.01, 100.0),
+            ("correlated_pct", "Correlated exposure %", 0.01, 100.0),
             ("daily_loss", "Daily loss USD", 0.01, 1000000.0),
             ("total_loss", "Total loss USD", 0.01, 1000000.0),
             ("drawdown_pct", "Max drawdown %", 0.01, 100.0),
@@ -339,6 +363,12 @@ def settings(db, k, s):
                     symbol + " min edge", 0.0, 1.0, float(cfg["edge"])
                 ),
             }
+        fixed = st.checkbox("Also enforce absolute USD ceiling", value="exposure" in k)
+        dollars = st.number_input(
+            "Additional USD ceiling", 0.01, 1000000.0, float(k.get("exposure", 2))
+        )
+        if fixed:
+            values["exposure"] = dollars
         reset = st.checkbox("Archive this portfolio and start a new halted account")
         confirmation = st.text_input(
             "Type SAVE to confirm all changes including any risk increase, or RESET to archive and restart"

@@ -165,14 +165,10 @@ class LiveKalshiBuffer(KalshiPricing):
 
             return None
 
-        if len(markets) != 1:
-
-            raise RuntimeError(
-                "Unexpected number of active "
-                "ETH 15-minute contracts."
-            )
-
-        ticker = markets[0]["ticker"]
+        # Keep a single validated V4 stream. Never copy a forecast to a peer.
+        ticker = min(markets, key=lambda m: (
+            m["ticker"] in getattr(self, "seen", ()), pd.Timestamp(m["close_time"]), m["ticker"]
+        ))["ticker"]
 
         market = self.client.get_market(ticker)
 

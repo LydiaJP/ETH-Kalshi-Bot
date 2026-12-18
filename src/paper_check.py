@@ -28,11 +28,18 @@ def inspect(db, base, now):
             type(raw[key]).__name__,
             "saved settings" if key in saved else "team.json",
         )
-    k = paper_config.normalize(raw)
+    k = wallet.config(db, base)
     if problems := list(paper_config.errors(k)):
         print("BLOCKED", *problems)
         return 1
-    print("Risk configuration valid | combined USD cap", k["exposure"])
+    print(
+        "Risk configuration valid | portfolio %",
+        k["portfolio_pct"],
+        "asset %",
+        k["asset_pct"],
+        "optional USD cap",
+        k.get("exposure", "off"),
+    )
     fresh = team.report(db, k)
     s = wallet.state(db, k, now)
     print(
@@ -122,6 +129,7 @@ def main():
             "src.test_team_eth",
             "src.test_wallet",
             "src.test_team",
+            "src.test_concurrent",
         ]
     )
     if result.returncode:

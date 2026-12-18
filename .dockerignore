@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!team.json
+!team_app.py
+!src/
+!src/*.py
+!dashboard/
+!dashboard/*.py
+!config.yaml
+!cloud.py
