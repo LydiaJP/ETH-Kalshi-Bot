@@ -6,7 +6,9 @@ from unittest.mock import patch, Mock
 import numpy as np
 import pandas as pd
 from src import team, btc_live as btc
-from src.forward_report import report
+from src.forward_report import report, main, open_ledger
+import sqlite3
+from contextlib import closing
 from src.live_candle_buffer import LiveCandleBuffer
 
 
@@ -162,3 +164,47 @@ class Evidence(unittest.TestCase):
         self.assertEqual(r["hypothetical_one_unit_usd"], 0.47)
         self.assertEqual(r["realized_usd"], 0)
         self.assertEqual(r["models"][0]["accuracy"], 1)
+
+    def test_report_cli_and_read_only_uri(self):
+        path = Path("data/team/team.db")
+        with patch("builtins.print") as output:
+            main()
+        self.assertEqual(json.loads(output.call_args.args[0])["closed"], 0)
+        folder = Path("paper #1 %")
+        folder.mkdir()
+        copy = folder / "ledger.db"
+        with closing(sqlite3.connect(copy)) as target:
+            self.db.backup(target)
+        with closing(open_ledger(copy)) as db:
+            self.assertEqual(
+                db.execute("select count(*) from accounts").fetchone()[0], 1
+            )
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute("delete from accounts")
+        missing = path.with_name("missing.db")
+        with self.assertRaises(sqlite3.OperationalError):
+            open_ledger(missing)
+        self.assertFalse(missing.exists())
+
+    def test_contract_breakdown(self):
+        t = int(time.time())
+        for edge in (-0.06, -0.03):
+            x = dict(
+                account=1,
+                ticker="KXETH15M-X",
+                start=t - 90,
+                end=t + 810,
+                model="Raw Market",
+                prob=0.84,
+                side="UP",
+                edge=edge,
+                quoted=t,
+                predicted=t,
+                decision="NO TRADE",
+            )
+            self.db.execute(
+                "insert into journal values(?,?,?)", (t, "ETH", json.dumps(x))
+            )
+        data = report(self.db, t)["since_last_entry"]["ETH"]
+        self.assertEqual(data["furthest_stage"], {"Below current net edge": 1})
+        self.assertEqual(data["best_recorded_edge_at_current_confidence_cents"], -3)

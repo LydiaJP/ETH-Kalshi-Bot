@@ -3,7 +3,6 @@
 import json, math, sqlite3, time
 from contextlib import closing
 from collections import Counter, defaultdict
-from pathlib import Path
 from src import wallet, team
 
 
@@ -17,6 +16,10 @@ def report(db, now):
     minutes = set()
     usable = set()
     skipped = {}
+    last_entry = max((r["t"] for r in state["rows"]), default=state["created"] - 1)
+    progress = {a: {} for a in k["assets"]}
+    best = {}
+    latest = {}
     for t, a, payload, y, known in db.execute(
         """select j.t,j.a,j.payload,o.result,o.known from journal j
         left join outcomes o on o.ticker=json_extract(j.payload,'$.ticker')
@@ -27,6 +30,13 @@ def report(db, now):
         if x.get("account") != state["id"]:
             continue
         tick = x.get("ticker")
+        recent = t > last_entry and a in progress and tick not in traded
+        if recent:
+            latest[a] = dict(
+                age_seconds=int(now - t), reason=x.get("risk"), model=x.get("model")
+            )
+            if tick:
+                progress[a].setdefault(tick, (0, "No fresh forecast"))
         key = (tick, t // 60)
         flat = "flat 1m candle" in x.get(
             "error", ""
@@ -61,6 +71,24 @@ def report(db, now):
             ] <= x.get("forecast_age", 90)
         if x.get("source") == "btc_minute":
             valid &= x["observation"] == t // 60 * 60
+        if recent and valid:
+            stage = (1, "Forecast without a scored side")
+            if x.get("shadow"):
+                stage = (2, "Shadow only")
+            elif x.get("side") in ("UP", "DOWN") and "edge" in x:
+                q = x["prob"] if x["side"] == "UP" else 1 - x["prob"]
+                stage = (3, "Below current confidence")
+                if q >= k["assets"][a]["probability"]:
+                    best[a] = max(best.get(a, float("-inf")), x["edge"])
+                    stage = (4, "Below current net edge")
+                    if x["edge"] >= k["assets"][a]["edge"]:
+                        stage = (5, "Cleared current thresholds, no Chief approval")
+            if x.get("chief") is True:
+                stage = (6, "Chief approved, no fill")
+            if x.get("risk") == "Emergency stop":
+                stage = (1, "Emergency stop")
+            if stage[0] >= progress[a][tick][0]:
+                progress[a][tick] = stage
         if a == "ETH" and valid:
             usable.add(key)
         if y is None or not t < known <= now or known < x["end"]:
@@ -129,14 +157,39 @@ def report(db, now):
         skipped_proposals=len(skipped),
         hypothetical_one_unit_usd=sum(skipped.values()) / 100,
         models=scores,
+        since_last_entry={
+            a: dict(
+                latest=latest.get(a),
+                distinct_untraded_contracts=len(stages),
+                furthest_stage=dict(Counter(label for _, label in stages.values())),
+                current_probability=k["assets"][a]["probability"],
+                required_edge_cents=round(100 * k["assets"][a]["edge"], 2),
+                best_recorded_edge_at_current_confidence_cents=(
+                    round(100 * best[a], 2) if a in best else None
+                ),
+            )
+            for a, stages in progress.items()
+        },
         top_no_trade_polls=dict(reasons.most_common(10)),
     )
 
 
+def open_ledger(path):
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10)
+
+
+def main():
+    path = (team.ROOT / "team.db").resolve()
+    if not path.is_file():
+        raise SystemExit(f"Missing paper ledger at {path}. Check your project folder.")
+    try:
+        with closing(open_ledger(path)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("begin")
+            print(json.dumps(report(db, time.time()), indent=2))
+    except sqlite3.Error as exc:
+        raise SystemExit(f"Cannot read paper ledger at {path} ({exc})") from exc
+
+
 if __name__ == "__main__":
-    with closing(
-        sqlite3.connect((Path("data/team/team.db").resolve().as_uri() + "?mode=ro"))
-    ) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("begin")
-        print(json.dumps(report(db, time.time()), indent=2))
+    main()
