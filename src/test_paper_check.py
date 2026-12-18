@@ -48,6 +48,13 @@ class ForwardEvidence(unittest.TestCase):
                         paper_check.inspect(db, base, t), 0 if i == 2 else 2
                     )
                 db.execute("pragma query_only=OFF")
+            with db:
+                db.execute(
+                    "update journal set payload=json_set(payload,'$.stop_scan',?) where t=? and a='ETH'",
+                    (now + 0.25, now),
+                )
+            with db, patch.object(team.time, "time", return_value=now + 0.5):
+                self.assertEqual(paper_check.inspect(db, base, now + 0.5), 0)
             with patch.object(team.time, "time", return_value=now + 60):
                 self.assertEqual(paper_check.inspect(db, base, now + 60), 1)
             self.assertEqual(db.execute("select count(*) from trades").fetchone()[0], 0)

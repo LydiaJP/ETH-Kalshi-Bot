@@ -152,6 +152,33 @@ def fixture_files():
 
 
 class V4Pipeline(unittest.TestCase):
+    def test_flat_candle_ages_out(self):
+        with tempfile.TemporaryDirectory() as temp, chdir(temp), redirect_stdout(
+            io.StringIO()
+        ), patch("logging.FileHandler", return_value=logging.NullHandler()):
+            candles, quotes = fixture_files()
+            features = Features()
+            try:
+                for offset in (1, 20, 21):
+                    bars = candles.copy()
+                    bars.loc[bars.index[-offset], ["high", "low", "close"]] = (
+                        bars.open.iloc[-offset]
+                    )
+                    seed(features, bars, quotes)
+                    if offset <= 20:
+                        with self.assertRaisesRegex(RuntimeError, "flat 1m candle"):
+                            features.build_eth_features(CONTRACT, BOUNDARY)
+                    else:
+                        row = features.build_eth_features(CONTRACT, BOUNDARY)
+                        self.assertTrue(
+                            np.isfinite(
+                                row["tf_1m_structure_volume_pressure_20"].iloc[0]
+                            )
+                        )
+            finally:
+                features.kalshi_buffer.client.session.close()
+                features.eth_buffer.collector.session.close()
+
     def test_live_to_paper(self):
         config = team.read("team.json")
         config["assets"]["BTC"]["enabled"] = False

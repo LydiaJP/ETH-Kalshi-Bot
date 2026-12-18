@@ -290,7 +290,12 @@ def inspect_market(client, a, c, out):
     before = int(time.time())
     book = client.get("/markets/" + ticker + "/orderbook")["orderbook_fp"]
     for side, key in [("UP", "no_dollars"), ("DOWN", "yes_dollars")]:
-        bid, size = max((float(b), float(q)) for b, q in book[key])
+        levels = book.get(key) if isinstance(book, dict) else None
+        if not levels:
+            raise ValueError(
+                f"Waiting for {side} ask on {ticker} (empty order book side)"
+            )
+        bid, size = max((float(b), float(q)) for b, q in levels)
         if not 0 < bid < 1 or not math.isfinite(size) or size <= 0:
             raise ValueError("Bad depth")
         out[side] = round(1 - bid, 6)

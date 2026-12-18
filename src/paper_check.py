@@ -50,12 +50,18 @@ def inspect(db, base, now):
         "realized USD",
         s["realized"] / 100,
     )
-    if db.execute("select halt from control").fetchone()[0] or s["equity"] is None:
-        print("BLOCKED | halt or missing executable mark")
+    if db.execute("select halt from control").fetchone()[0]:
+        print("BLOCKED | Emergency stop is set. Check the dashboard before resuming.")
+        return 1
+    if s["equity"] is None:
+        print(
+            "BLOCKED | Missing executable mark for",
+            [ticker for ticker, value in s["marks"].items() if value is None],
+        )
         return 1
     windows = {}
     scan = None
-    current = now // 900 * 900
+    current = int(now) // 900 * 900
     latest = {}
     for t, payload in db.execute(
         "select t,payload from journal where a='ETH' and t>=? order by t desc,rowid desc",
@@ -84,17 +90,31 @@ def inspect(db, base, now):
         ):
             windows.setdefault(x["start"], (x["ticker"], t))
     for start, (ticker, t) in sorted(windows.items()):
-        print("Aligned ETH V4", ticker, now - t, "seconds ago")
-    monitoring = scan is not None and 0 <= now - scan <= 45
-    print("Recent stop monitor scan", monitoring)
-    if (
-        not fresh
-        or not monitoring
-        or latest.get("risk", "").startswith("Invalid risk configuration")
-        or "Settlement" in latest.get("warnings", [])
-    ):
-        print("Worker evidence incomplete or blocked")
+        print("Aligned ETH V4", ticker, round(now - t, 1), "seconds ago")
+    blockers = []
+    if not fresh:
+        blockers.append(
+            "Journal missing or older than 30s. Check both worker timestamps above."
+        )
+    if scan is None:
+        blockers.append(
+            "No stop scan in latest ETH cycle. Check continuous worker version and startup."
+        )
+    else:
+        print(f"Stop monitor scan age {now-scan:.1f}s")
+        if not 0 <= now - scan <= 45:
+            blockers.append(
+                "Stop scan stale or clock mismatch. Check worker terminal for monitor errors."
+            )
+    if latest.get("risk", "").startswith("Invalid risk configuration"):
+        blockers.append(latest["risk"])
+    if "Settlement" in latest.get("warnings", []):
+        blockers.append("Settlement sync unavailable. Check exchange connectivity.")
+    if blockers:
+        for reason in blockers:
+            print("BLOCKED |", reason)
         return 1
+    print("Recent stop monitor scan True")
     if (
         len(
             {
@@ -141,9 +161,12 @@ def main():
             status = inspect(
                 db,
                 json.loads(Path("team.json").read_text(encoding="utf-8-sig")),
-                int(time.time()),
+                time.time(),
             )
-            return 1 if result.returncode else status
+        if result.returncode:
+            print("BLOCKED | Isolated tests failed. See first FAIL or ERROR above.")
+            return 1
+        return status
     except (sqlite3.Error, ValueError, KeyError, TypeError) as exc:
         print("Check team.json and existing worker database", type(exc).__name__)
         return 1

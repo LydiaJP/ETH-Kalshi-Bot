@@ -532,10 +532,20 @@ class LiveFeatureEngineering:
 
         if missing.any():
 
-            raise RuntimeError(
-                "Incomplete ETH features: "
-                f"{missing[missing].index.tolist()}"
-            )
+            names = missing[missing].index.tolist()
+            if any(name.startswith("tf_1m_structure_volume_pressure_") for name in names):
+                recent = self.get_eth_candles(1, boundary).tail(20)
+                flat = recent.index[recent["high"].eq(recent["low"])]
+                if len(flat):
+                    # The flat bar leaves the 20-bar window at the close
+                    # of the twentieth subsequent completed minute.
+                    earliest = flat[-1] + pd.Timedelta(minutes=21)
+                    raise RuntimeError(
+                        f"ETH waiting for volume pressure: flat 1m candle "
+                        f"{flat[-1].isoformat()}. Earliest clean 20m window "
+                        f"{earliest.isoformat()} if no new flat candles."
+                    )
+            raise RuntimeError(f"Incomplete ETH features: {names}")
 
         metadata = [
             "ticker",

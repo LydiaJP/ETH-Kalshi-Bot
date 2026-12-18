@@ -37,6 +37,32 @@ class TeamTests(unittest.TestCase):
         team.decide(self.db, {"ETH": x}, self.k, self.t)
         return x["risk"]
 
+    def test_empty_book(self):
+        from datetime import datetime, timezone
+
+        client = Mock()
+
+        def stamp(t):
+            return datetime.fromtimestamp(t, timezone.utc).isoformat()
+
+        client.get_open_markets.return_value = [
+            dict(
+                ticker=self.x["ticker"],
+                status="active",
+                market_type="binary",
+                open_time=stamp(self.x["start"]),
+                close_time=stamp(self.x["end"]),
+            )
+        ]
+        for empty in ("no_dollars", "yes_dollars"):
+            book = dict(no_dollars=[[0.5, 2]], yes_dollars=[[0.49, 1]])
+            book[empty] = []
+            client.get.return_value = {"orderbook_fp": book}
+            out = {}
+            with self.assertRaisesRegex(ValueError, "empty order book side"):
+                team.inspect_market(client, "ETH", self.k["assets"]["ETH"], out)
+            self.assertNotIn("quoted", out)
+
     def test_veto(self):
         for change in [
             dict(chief=False),
