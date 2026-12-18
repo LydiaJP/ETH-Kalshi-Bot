@@ -58,8 +58,17 @@ class TeamTests(unittest.TestCase):
     def test_accounting(self):
         self.assertEqual(self.run_order(), "Approved")
         self.assertEqual(self.run_order(), "Duplicate")
+        team.wallet.mark(
+            self.db,
+            self.x["ticker"],
+            {"yes_dollars": [[0.49, 1]]},
+            self.t,
+            self.t,
+            self.k,
+        )
         self.k["exposure"] = 1
-        self.assertEqual(self.run_order(ticker="other"), "Budget")
+        self.assertEqual(self.run_order(ticker="KXETH15M-other"), "Budget")
+        self.db.execute("update trades set expiry=0")
         self.db.execute("update journal set payload=json_set(payload,'$.end',0)")
         self.db.commit()
         client = Mock()
@@ -70,12 +79,12 @@ class TeamTests(unittest.TestCase):
         team.settle(self.db, client)
         self.assertEqual(self.db.execute("select pnl from trades").fetchone()[0], -0.52)
         self.k["loss_streak"] = 1
-        self.assertEqual(self.run_order(ticker="another"), "Loss streak")
+        self.assertEqual(self.run_order(ticker="KXETH15M-another"), "Loss streak")
 
     def test_rank(self):
         team.decide(
             self.db,
-            {"ETH": self.x, "BTC": dict(self.x, ticker="BTC", edge=0.3)},
+            {"ETH": self.x, "BTC": dict(self.x, ticker="KXBTC15M-TEST", edge=0.3)},
             self.k,
             self.t,
         )

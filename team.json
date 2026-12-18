@@ -1,7 +1,38 @@
 {
- "assets": {
-  "ETH":{"enabled":true,"series":"KXETH15M","edge":0.05,"probability":0.65,"prediction":"data/live/predictions/latest_prediction.json"},
-  "BTC":{"enabled":true,"series":"KXBTC15M","edge":0.07,"probability":0.68,"prediction":"data/team/BTC/prediction.json"}
- },
- "paper_cash":15,"position":1,"exposure":2,"daily_loss":3,"total_loss":5,"loss_streak":3,"daily_orders":12,"contracts":1,"max_spread":0.04,"fee_rate":0.07,"slippage":0.01,"min_seconds":60,"max_age":20,"prediction_age":90
+  "assets": {
+    "ETH": {
+      "enabled": true,
+      "series": "KXETH15M",
+      "edge": 0.05,
+      "probability": 0.65,
+      "prediction": "data/live/predictions/latest_prediction.json"
+    },
+    "BTC": {
+      "enabled": true,
+      "series": "KXBTC15M",
+      "edge": 0.07,
+      "probability": 0.68,
+      "prediction": "data/team/BTC/prediction.json"
+    }
+  },
+  "paper_cash": 50,
+  "exposure": 2,
+  "daily_loss": 3,
+  "total_loss": 5,
+  "loss_streak": 3,
+  "daily_orders": 12,
+  "max_spread": 0.04,
+  "fee_rate": 0.07,
+  "slippage": 0.01,
+  "min_seconds": 60,
+  "max_age": 20,
+  "prediction_age": 90,
+  "size_pct": 10,
+  "stop_pct": 50,
+  "compound": true,
+  "max_positions": 2,
+  "drawdown_pct": 10,
+  "news_enabled": true,
+  "news_seconds": 120,
+  "refresh_seconds": 5
 }

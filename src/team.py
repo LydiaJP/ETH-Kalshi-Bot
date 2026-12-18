@@ -9,6 +9,7 @@ import requests
 import pandas as pd
 from src.kalshi_client import KalshiClient
 from src.intelligence import probabilities
+from src import wallet
 from src.team_eth import EthProducer, validate_live, diagnose
 
 ROOT = Path("data/team")
@@ -50,6 +51,7 @@ def connect(path=ROOT, *, initialize=True):
  create table if not exists control(id integer primary key,halt integer);
  insert or ignore into control values(1,0);
  """)
+            wallet.init(db)
     except BaseException:
         db.close()
         raise
@@ -309,7 +311,7 @@ def forecast(a, c, x, now, limits, producer=None):
         )
     if not (0.5 <= c["probability"] <= 1 and 0 <= c["edge"] <= 1):
         raise ValueError("Invalid thresholds")
-    n = limits["contracts"]
+    n = 1  # Screen a single unit. Wallet sizes the actual fill under a write lock.
     choices = []
     for side, q in [("UP", prob), ("DOWN", 1 - prob)]:
         price = x[side] + limits["slippage"]
@@ -335,7 +337,7 @@ def veto(db, x, k, now):
         any(
             type(v) not in (int, float) or not math.isfinite(v) or v < 0
             for key, v in k.items()
-            if key != "assets"
+            if key not in ("assets", "compound", "news_enabled")
         )
         or type(k["loss_streak"]) != int
         or k["loss_streak"] < 1
@@ -357,6 +359,13 @@ def veto(db, x, k, now):
         return "ETH observation expired before execution"
     if not 0 <= x["spread"] <= k["max_spread"] or x["regime"] == "Unusual":
         return "Market conditions"
+    if not 0 < x.get("prob", 0) < 1 or x.get("side") not in ("UP", "DOWN"):
+        return "Invalid probability"
+    if (
+        not x["ticker"].startswith(k["assets"][x["asset"]]["series"] + "-")
+        or x["end"] - x["start"] != 900
+    ):
+        return "Contract mismatch"
     n = x["n"]
     if (
         type(n) != int
@@ -365,53 +374,39 @@ def veto(db, x, k, now):
         or not 0 <= x["fee"] < 1
     ):
         return "Size or depth"
-    if db.execute("select 1 from trades where ticker=?", (x["ticker"],)).fetchone():
-        return "Duplicate"
-    rows = db.execute("select * from trades order by closed desc,rowid desc").fetchall()
-    day = now // 86400 * 86400
-    cost = n * x["price"] + x["fee"]
-    exposure = sum(r["n"] * r["entry"] + r["fee"] for r in rows if not r["closed"])
-    total = sum(r["pnl"] or 0 for r in rows)
-    daily = sum(r["pnl"] for r in rows if (r["closed"] or 0) >= day)
-    if cost > k["position"] or exposure + cost > min(
-        k["exposure"], k["paper_cash"] + total
-    ):
-        return "Budget"
-    if exposure + cost > min(k["daily_loss"] + daily, k["total_loss"] + total):
-        return "Loss budget"
-    if sum(r["t"] >= day for r in rows) >= k["daily_orders"]:
-        return "Activity cap"
-    s = k["loss_streak"]
-    if len(rows) >= s and all((r["pnl"] or 0) < 0 for r in rows[:s]):
-        return "Loss streak"
-    return None
+    if x["side"] in x:
+        x["price"] = x[x["side"]] + k["slippage"]
+    if not k["assets"][x["asset"]]["enabled"]:
+        return "Disabled"
+    return wallet.size(db, x, k, now)
 
 
 def decide(db, items, k, now):
     with db:
         db.execute("begin immediate")
         now = max(now, int(time.time()))
+        k = wallet.config(db, k)
+        summary = wallet.state(db, k, now)
         winner = False
         for a, x in sorted(
             items.items(), key=lambda i: i[1].get("edge", -1), reverse=True
         ):
+            x.update(
+                asset=a,
+                cash_before=summary["cash"] / 100,
+                budget=summary["budget"] / 100,
+                exposure=summary["exposure"] / 100,
+                account=summary["id"],
+            )
+            if not math.isfinite(x.get("prob", 0)):
+                x.pop("prob")
+                x["chief"] = False
+                x["error"] = "Invalid probability"
             reason = veto(db, x, k, now)
             x["risk"] = reason or "Approved"
             x["decision"] = "NO TRADE"
             if not reason and not winner:
-                db.execute(
-                    "insert into trades values(?,?,?,?,?,?,?,?,NULL,NULL,NULL)",
-                    (
-                        x["ticker"],
-                        a,
-                        now,
-                        x["side"],
-                        x["n"],
-                        x["price"],
-                        x["fee"],
-                        x["end"],
-                    ),
-                )
+                wallet.enter(db, a, x, k, now)
                 x["decision"] = "Paper " + x["side"]
                 winner = True
             elif not reason:
@@ -422,7 +417,8 @@ def decide(db, items, k, now):
             )
 
 
-def settle(db, client):
+def settle(db, client, k=None):
+    k = wallet.config(db, k or read(Path(__file__).resolve().parents[1] / "team.json"))
     for (ticker,) in db.execute(
         """select distinct json_extract(payload,'$.ticker') from journal where json_extract(payload,'$.end')<=? and json_extract(payload,'$.RSI') is not null except select ticker from outcomes""",
         (time.time(),),
@@ -440,10 +436,7 @@ def settle(db, client):
             db.execute(
                 "insert or ignore into outcomes values(?,?,?)", (ticker, up, now)
             )
-            db.execute(
-                """update trades set closed=?,exit=(side=?),pnl=round(n*((side=?)-entry)-fee,6) where ticker=? and closed is null""",
-                (now, *(["UP" if up else "DOWN"] * 2), ticker),
-            )
+            wallet.settle(db, ticker, up, now, k)
 
 
 def cycle(db, k, errors, producer=None):
@@ -451,7 +444,7 @@ def cycle(db, k, errors, producer=None):
     items = {}
     returns = {}
     try:
-        settle(db, client)
+        settle(db, client, k)
     except Exception:
         errors = errors + ["Settlement"]
     for a, c in k["assets"].items():
@@ -469,7 +462,7 @@ def cycle(db, k, errors, producer=None):
                 "select * from news where assets like ? and published>? and seen<=? order by published desc limit 1",
                 ("%" + a + "%", now - 900, now),
             ).fetchone()
-            if e and e["source"] not in errors:
+            if k["news_enabled"] and e and e["source"] not in errors:
                 x["news"] = dict(e)
                 peers = db.execute(
                     "select * from news where category=? and seen<? and published<? and assets like ? order by published desc limit 50",
@@ -506,6 +499,15 @@ def report(db, config):
     )
     fresh = True
     now = int(time.time())
+    s = wallet.state(db, config, now)
+    print(
+        "Paper USD",
+        {
+            key: s[key] / 100 if s[key] is not None else "unmarked"
+            for key in ("initial", "cash", "equity", "budget", "exposure", "fees")
+        },
+        flush=True,
+    )
     for asset in config["assets"]:
         row = db.execute(
             "select t,payload from journal where a=? order by rowid desc limit 1",
@@ -575,6 +577,7 @@ def main(argv=None):
     if args.diagnose_eth:
         return diagnose(read("team.json"))
     producer = None
+    monitor = None
     db = connect()
     try:
         if args.halt:
@@ -588,9 +591,13 @@ def main(argv=None):
                 config = json.loads(Path("team.json").read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
                 parser.error("Cannot read team.json as UTF-8 JSON")
+            config = wallet.config(db, config)
             if args.status:
                 return 0 if report(db, config) else 1
             if not due:
+                if not args.once:
+                    monitor = wallet.Monitor(connect, lambda: read("team.json"))
+                    monitor.thread.start()
                 print(
                     "PAPER ONLY | live orders disabled | starting public data checks",
                     flush=True,
@@ -601,9 +608,12 @@ def main(argv=None):
                     producer.run(once=True)
                 else:
                     producer.thread.start()
-            if time.time() >= due:
+            if not config["news_enabled"]:
+                errors = ["News disabled"]
+                due = 1
+            elif time.time() >= due:
                 errors = news(db)
-                due = time.time() + 120
+                due = time.time() + config["news_seconds"]
             cycle(db, config, errors, producer)
             report(db, config)
             if args.once:
@@ -614,6 +624,8 @@ def main(argv=None):
         return 0
     finally:
         db.close()
+        if monitor is not None:
+            monitor.close()
         if producer is not None:
             producer.close()
 
