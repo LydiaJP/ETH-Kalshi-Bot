@@ -266,13 +266,31 @@ def render_page(db):
                 p = x.get("prob")
                 if (
                     p
+                    and (
+                        a != "ETH"
+                        or (
+                            x.get("source") == "live_v4"
+                            and x["observation"] == (now - 10) // 60 * 60
+                            and 0 <= now - x["received"] <= k["prediction_age"]
+                        )
+                    )
                     and now < x["end"]
                     and now - x["predicted"] <= k["prediction_age"]
                     and now - x["quoted"] <= k["max_age"]
                 ):
+                    st.caption(f"{x['model']} · {dt(x['predicted'])}")
                     st.progress(p, text=f"UP {p:.1%}   /   DOWN {1-p:.1%}")
                 else:
                     st.caption("Prediction unavailable")
+                    st.text(
+                        x.get("error")
+                        or (
+                            "Waiting for fresh model or quote"
+                            if x
+                            else "No recent worker cycle"
+                        )
+                    )
+
                 o = tr[(tr.a == a) & tr.closed.isna()]
                 st.write(
                     x.get("decision", "NO TRADE"),

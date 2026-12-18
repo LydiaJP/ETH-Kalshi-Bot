@@ -61,9 +61,11 @@ class LiveFeatureEngineering:
             "data/feature_columns_v4.csv"
         )["feature"].tolist()
 
-        self.eth_feature_columns = pd.read_csv(
-            "data/feature_columns_v3.csv"
-        )["feature"].tolist()
+        # V4 training concatenates ETH, market and cross features in that order.
+        self.eth_feature_columns = self.feature_columns[:self.EXPECTED_ETH_FEATURES]
+        legacy = Path("data/feature_columns_v3.csv")
+        if legacy.exists() and pd.read_csv(legacy)["feature"].tolist() != self.eth_feature_columns:
+            raise RuntimeError("V3 schema differs from the V4 ETH feature prefix.")
 
         self.validate_schema()
 

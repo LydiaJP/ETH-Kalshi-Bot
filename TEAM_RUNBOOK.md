@@ -11,10 +11,11 @@ python -m streamlit run team_app.py --server.address 127.0.0.1
 
 Open the local Streamlit URL. Keep it private. Anyone with access can see account data and operate the team stop. Stop the worker with Ctrl+C. The dashboard stop persists in data/team/team.db and blocks new team fills while monitoring and settlement continue. It cannot stop separate ETH processes. Run one worker. Do not run other execution engines against this budget.
 
-Optional existing services in separate terminals, only with the original private assets and environment restored
+ETH V4 starts automatically inside src.team. Do not run the standalone prediction engine concurrently. Run python -m src.team --diagnose-eth with the worker stopped for local parity and live checks. See README.md for expected output and warm-up details.
+
+Optional read-only service with the original private account environment restored
 
 ```powershell
-python -m src.live_prediction_engine
 python -m src.account_sync
 ```
 

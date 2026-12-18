@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 import requests
 import pandas as pd
 from src.kalshi_client import KalshiClient
+from src.team_eth import EthProducer, validate_live, diagnose
 
 ROOT = Path("data/team")
 
@@ -246,28 +247,45 @@ def inspect_market(client, a, c, out):
     out.update(spread=round(out["UP"] + out["DOWN"] - 1, 6), quoted=before)
 
 
-def forecast(a, c, x, now, limits):
-    p = read(c["prediction"])
-    if not p or p.get("ticker") != x["ticker"]:
-        raise ValueError("No matching model output")
-    if not (
-        p.get("ready") is True
-        and p.get("prediction_parity_passed") is True
-        and p.get("live_trading_enabled") is False
-        and p.get("mode") == "paper"
-        and p.get("asset", "ETH") == a
-        and p.get("missing_features") == 0
-        and stamp(p["contract_start"]) == x["start"]
-        and stamp(p["contract_end"]) == x["end"]
-        and x["start"] <= stamp(p["decision_time"]) <= stamp(p["timestamp"]) <= now
-        and now - stamp(p["timestamp"]) <= limits["prediction_age"]
-        and 0 <= now - stamp(p["kalshi_received_at"]) <= limits["prediction_age"]
-    ):
-        raise ValueError("Prediction failed quality checks")
+def forecast(a, c, x, now, limits, producer=None):
+    if a == "ETH":
+        if producer is None:
+            raise ValueError("ETH V4 producer is not running")
+        p, reason = producer.snapshot()
+        if p is None:
+            raise ValueError(reason)
+        validate_live(p, x, now, limits["prediction_age"])
+        x.update(
+            observation=stamp(p["decision_time"]),
+            source=p["source"],
+            received=stamp(p["kalshi_received_at"]),
+        )
+    else:
+        p = read(c["prediction"])
+        if not p or p.get("ticker") != x["ticker"]:
+            raise ValueError("No matching model output")
+        if not (
+            p.get("ready") is True
+            and p.get("prediction_parity_passed") is True
+            and p.get("live_trading_enabled") is False
+            and p.get("mode") == "paper"
+            and p.get("asset", "ETH") == a
+            and p.get("missing_features") == 0
+            and stamp(p["contract_start"]) == x["start"]
+            and stamp(p["contract_end"]) == x["end"]
+            and x["start"] <= stamp(p["decision_time"]) <= stamp(p["timestamp"]) <= now
+            and now - stamp(p["timestamp"]) <= limits["prediction_age"]
+            and 0 <= now - stamp(p["kalshi_received_at"]) <= limits["prediction_age"]
+        ):
+            raise ValueError("Prediction failed quality checks")
     prob = float(p["probability_selected"])
     if not 0 < prob < 1:
         raise ValueError("Invalid probability")
     x.update(prob=prob, model=p["selected_model"], predicted=stamp(p["timestamp"]))
+    if p.get("missing_features") != 0:
+        raise ValueError(
+            f"V4 paper entry blocked: {p.get('missing_features')} missing inputs {p.get('missing_names',[])[:4]}"
+        )
     if not (0.5 <= c["probability"] <= 1 and 0 <= c["edge"] <= 1):
         raise ValueError("Invalid thresholds")
     n = limits["contracts"]
@@ -311,6 +329,11 @@ def veto(db, x, k, now):
         and x["start"] <= now < x["end"] - k["min_seconds"]
     ):
         return "Stale or closing"
+    if x.get("source") == "live_v4" and (
+        x["observation"] != (now - 10) // 60 * 60
+        or now - x["received"] > k["prediction_age"]
+    ):
+        return "ETH observation expired before execution"
     if not 0 <= x["spread"] <= k["max_spread"] or x["regime"] == "Unusual":
         return "Market conditions"
     n = x["n"]
@@ -402,7 +425,7 @@ def settle(db, client):
             )
 
 
-def cycle(db, k, errors):
+def cycle(db, k, errors, producer=None):
     client = KalshiClient()
     items = {}
     returns = {}
@@ -434,7 +457,7 @@ def cycle(db, k, errors):
                 history = pd.DataFrame([reactions(db, a, p, e["seen"]) for p in peers])
                 x["historical_mean"] = history.mean().to_dict()
                 x["samples"] = history.count().to_dict()
-            forecast(a, c, x, now, k)
+            forecast(a, c, x, int(time.time()), k, producer)
         except Exception as exc:
             x["error"] = str(exc) if type(exc) == ValueError else type(exc).__name__
     if {"ETH", "BTC"} <= returns.keys():
@@ -480,6 +503,15 @@ def report(db, config):
             entry.get("ticker", "no market"),
             entry["decision"],
             entry["risk"],
+            (
+                f"{entry['model']} UP {entry['prob']:.2%}"
+                if "prob" in entry
+                else (
+                    entry.get("error", "")
+                    if entry["risk"] != entry.get("error")
+                    else ""
+                )
+            ),
             "warnings",
             entry.get("warnings", []),
             flush=True,
@@ -504,6 +536,11 @@ def main(argv=None):
     modes.add_argument(
         "--halt", action="store_true", help="Persistently block new simulated fills"
     )
+    modes.add_argument(
+        "--diagnose-eth",
+        action="store_true",
+        help="Check V4 parity and one live observation without trading",
+    )
     args = parser.parse_args(argv)
     if not Path("team.json").is_file():
         parser.error("Run from the project root containing team.json")
@@ -514,6 +551,9 @@ def main(argv=None):
         parser.error(
             "Set KALSHI_LIVE_TRADING_ENABLED=false. Only paper mode is supported."
         )
+    if args.diagnose_eth:
+        return diagnose(read("team.json"))
+    producer = None
     db = connect()
     try:
         if args.halt:
@@ -534,10 +574,16 @@ def main(argv=None):
                     "PAPER ONLY | live orders disabled | starting public data checks",
                     flush=True,
                 )
+            if producer is None and config["assets"].get("ETH", {}).get("enabled"):
+                producer = EthProducer()
+                if args.once:
+                    producer.run(once=True)
+                else:
+                    producer.thread.start()
             if time.time() >= due:
                 errors = news(db)
                 due = time.time() + 120
-            cycle(db, config, errors)
+            cycle(db, config, errors, producer)
             report(db, config)
             if args.once:
                 return 0
@@ -547,6 +593,8 @@ def main(argv=None):
         return 0
     finally:
         db.close()
+        if producer is not None:
+            producer.close()
 
 
 if __name__ == "__main__":

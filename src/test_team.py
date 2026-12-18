@@ -139,9 +139,13 @@ class TeamTests(unittest.TestCase):
             team, "inspect_market", side_effect=ValueError("Offline")
         ), patch(
             "builtins.print"
-        ):
+        ), patch.object(
+            team, "EthProducer"
+        ) as producer:
+
             self.assertEqual(team.main(["--status"]), 1)
             self.assertEqual(team.main(["--once"]), 0)
+            producer.return_value.run.assert_called_once_with(once=True)
             self.assertEqual(team.main(["--status"]), 0)
             self.assertEqual(team.main(["--halt"]), 0)
             self.assertEqual(self.run_order(), "Emergency stop")
