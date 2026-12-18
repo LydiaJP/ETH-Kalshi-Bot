@@ -2,6 +2,61 @@
 
 This branch adds a local paper worker and a Streamlit dashboard. **Paper mode is the only execution mode in src.team.** It has no live order route. No credentials are needed for the steps below. Keep .env, private keys, models and account snapshots out of Git. Run one worker and keep the dashboard private.
 
+
+## Shared paper portfolio · Windows update
+
+Stop prior versions first. Keep the old data directory, credentials and model files in place. Close every worker and Streamlit process that uses this checkout. For an optional external backup, copy the complete data/team folder after stopping all processes. Do not run an older worker against the upgraded ledger.
+
+In VS Code PowerShell, verify the working tree and preserve any unpublished edits before switching. Run these commands in sequence and stop on errors. If a compatible .venv already exists, the conditional skips creation. No activation script is required.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
+git status --short --branch
+git fetch origin
+git switch team/paper-command-center
+git pull --ff-only origin team/paper-command-center
+git log -4 --oneline
+if (!(Test-Path .\.venv\Scripts\python.exe)) { py -3.12 -m venv .venv }
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m pip install -r .\requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest discover -v
+.\.venv\Scripts\python.exe -m src.team
+```
+
+Leave this worker running. In terminal 2 open the private dashboard and visit http://127.0.0.1:8501.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m streamlit run team_app.py --server.address 127.0.0.1 --server.port 8501
+```
+
+In terminal 3 inspect the actual paper ledger and decisions. Initial warm-up can take several minutes. The report prints initial cash, available cash, equity, sizing budget, exposure and fees in dollars. A nonzero exit status can mean the journal is stale. Review the individual reasons as well.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
+.\.venv\Scripts\python.exe -m src.team --status
+(Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8501/_stcore/health').Content
+```
+
+To block new entries, run the following in terminal 3. Check HALTED and inspect open positions. While the worker runs, stops and settlement continue. Wait for positions to close or request a paper exit before shutdown. Ctrl+C in each process stops it. No stops can execute while the worker is offline. Resume paper clears the persisted halt.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.team --halt
+.\.venv\Scripts\python.exe -m src.team --status
+```
+
+### Accounting and controls
+
+* On first database initialization the existing team trades table becomes archived_trades_0 in the same SQLite transaction. Its open trades are frozen in the archive. The full journal, outcomes, news, candles and legacy ETH databases remain intact. Settings provides archive access. Never delete the database to restart.
+* One $50 account serves BTC and ETH. Available cash is initial cash plus signed cash changes and gross exit proceeds minus entry principal and all actual simulated fees. There are no pending entry reservations. Equity adds remaining contracts at the last complete fresh top bid. An unknown mark hides equity and blocks new positions. Marks exclude future exit fees. The chart tracks changes at observed marks, so an intrapoll peak or drawdown can be missed.
+* Budget is 10% of available cash rounded down to cents. With compounding off the sizing base is original starting cash, capped at available cash. The $5 starting budget is a ceiling. The retained $2 combined exposure cap, full-loss budgets and depth can reduce it further. Entries round up to cents after slippage, exits down. Fees round up per fill. The existing one-unit signal screen is followed by whole-contract sizing inside a serialized transaction.
+* Defaults include two concurrent positions, $3 Eastern daily loss, $5 cumulative loss, 10% cash-flow-adjusted peak drawdown, three consecutive losses and 12 entries per Eastern day. Full remaining cost counts against loss capacity. Defaults also include a 4-cent maximum spread, 1-cent slippage, 0.07 fee coefficient, 60-second closing buffer, 20-second quote age and 90-second prediction age. ETH minimum probability and edge are 65% and 5 cents. BTC uses 68% and 7 cents. Stale or missing model data cannot authorize an entry.
+* The independent worker loop checks held-side executable bids, then waits two seconds between scans. API timeouts and sequential requests can delay scans. It targets 50% loss of original entry principal before fees. A crossed target latches the exit for the remaining quantity. A new partial fill requires fresh bid capacity. Unchanged top depth at the same price is not reused. Thin books, gaps, rejected requests, slippage and fees can produce larger losses. Only the top level is simulated. At expiration the worker waits for a finalized YES or NO. There is no real order endpoint.
+* Settings changes require typing SAVE. The saved stop applies to new entries. To change initial cash or reset, be flat, select archive and type RESET. This archives the active trades, starts a new account and halts entries. Previous flows, equity points and exits remain keyed to the old account. No history deletion control exists. Deposits, withdrawals and signed adjustments require confirmation and a flat portfolio. Cash changes are excluded from trading P&L.
+* Performance uses America/New_York and Monday weeks. Net is change in cash-flow-adjusted equity, using the last observed mark before the period. Unrealized change equals net less realized exit gains. Returns are simple contributions against opening shared equity, without cash-flow timing weights. Partial exits allocate entry costs to realized results. A mixed close shows its final reason and the underlying fills. Research describes observed results and has no permission to change risk settings.
+
 ## VS Code setup on Windows
 
 Open PowerShell in VS Code. First check the existing checkout.
@@ -39,7 +94,7 @@ $env:KALSHI_LIVE_TRADING_ENABLED = 'false'
 $LASTEXITCODE
 ```
 
-Required local files are models/best_model_v4.joblib, data/feature_columns_v4.csv, data/training_dataset_v4.pkl and data/holdout_predictions_v4.csv. V4 training places 487 ETH inputs first. If data/feature_columns_v3.csv exists it must agree with this prefix. The loader checks the bundle, feature order and historical parity across six outputs. Historical data only serves parity checks. Nothing retrains or overwrites your weights or training files.
+Required local files are models/best_model_v4.joblib, data/feature_columns_v4.csv, data/training_dataset_v4.pkl and data/holdout_predictions_v4.csv. V4 training places 487 ETH inputs first. If data/feature_columns_v3.csv exists it must agree with this prefix. The loader checks the bundle, feature order and historical parity across six outputs. In the prediction service, historical data only serves parity checks. Nothing retrains or overwrites your weights or training files.
 
 Expect Prediction parity passed: True followed by V4 live alignment passed, the ticker, UTC minute, selected model and UP probability. Exit 0 also requires no missing inputs. Exit 1 can indicate a model failure or temporary data unavailability. Check the printed reason. On a cold start the engine may spend several minutes downloading 30 days of Coinbase candles. A new contract needs a completed minute plus a ten-second publication delay. Some rolling market inputs need more observations. Retry mid-contract after warm-up. For schema or parity failures, check the original training environment and matching file versions before proceeding.
 
@@ -51,7 +106,7 @@ $env:KALSHI_LIVE_TRADING_ENABLED = 'false'
 .\.venv\Scripts\python.exe -m src.team
 ```
 
-Wait for PAPER ONLY and a decision for each asset. The default simulated budget is $15. It is separate from your exchange account. Settings are in team.json. With ETH enabled, the worker starts one background V4 producer and polls for each newly completed minute. It uses only fresh in-memory V4 outputs matching the active Kalshi ticker and window. It never imports ETH signals from a saved forecast or holdout file. Do not start a second producer. BTC still uses its own file. For one paper cycle instead of continuous operation use ` .\.venv\Scripts\python.exe -m src.team --once`. This can record simulated fills.
+Wait for PAPER ONLY and a decision for each asset. The shared paper account starts at $50 and is separate from exchange funds. Settings saved through the dashboard override team.json. With ETH enabled, the worker starts one background V4 producer and polls for each newly completed minute. It uses only fresh in-memory V4 outputs matching the active Kalshi ticker and window. It never imports ETH signals from a saved forecast or holdout file. Do not start a second producer. BTC still uses its own file. For one paper cycle instead of continuous operation use ` .\.venv\Scripts\python.exe -m src.team --once`. This can record simulated fills. Continuous stops require the full worker.
 
 ## Terminal 2 · dashboard
 
@@ -83,7 +138,7 @@ In terminal 3 run
 .\.venv\Scripts\python.exe -m src.team --status
 ```
 
-Confirm HALTED, then press **Ctrl+C** in terminal 1 and terminal 2 separately. The dashboard Emergency stop also blocks new team fills. The halt persists in data/team/team.db across restarts. It does not close positions or control legacy workers. Reopen both programs and use **Resume paper** only when ready. Existing simulated positions are checked for settlement when the worker runs.
+Confirm HALTED, then press **Ctrl+C** in terminal 1 and terminal 2 separately. The dashboard Emergency stop also blocks new entries. Open positions still need the worker for stops and settlement. Keep it running until flat if you need that protection. The halt persists in data/team/team.db across restarts. It does not close positions or control legacy workers. Reopen both programs and use **Resume paper** only when ready. Existing simulated positions are checked for settlement when the worker runs.
 
 ## Readiness and limits
 
