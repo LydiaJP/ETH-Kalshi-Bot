@@ -14,7 +14,7 @@ ROOT = Path("data/team")
 
 def read(path):
     try:
-        return json.loads(Path(path).read_text())
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (ValueError, OSError):
         return {}
 
@@ -43,9 +43,10 @@ def connect(path=ROOT):
 
 
 def candles(db, a):
+    boundary = int(time.time()) // 60 * 60
     r = requests.get(
         f"https://api.exchange.coinbase.com/products/{a}-USD/candles",
-        params={"granularity": 60},
+        params={"granularity": 60, "start": boundary - 7200, "end": boundary},
         timeout=6,
     )
     r.raise_for_status()
@@ -441,12 +442,100 @@ def cycle(db, k, errors):
     decide(db, items, k, int(time.time()))
 
 
-if __name__ == "__main__":
+def report(db, config):
+    halted = db.execute("select halt from control where id=1").fetchone()[0]
+    print(
+        "PAPER ONLY | live orders disabled |",
+        "HALTED" if halted else "paper fills enabled",
+    )
+    fresh = True
+    now = int(time.time())
+    for asset in config["assets"]:
+        row = db.execute(
+            "select t,payload from journal where a=? order by rowid desc limit 1",
+            (asset,),
+        ).fetchone()
+        if not row:
+            print(asset, "no cycle recorded")
+            fresh = False
+            continue
+        age = now - row["t"]
+        entry = json.loads(row["payload"])
+        fresh &= 0 <= age <= 30
+        print(
+            asset,
+            f"{age}s ago",
+            entry.get("ticker", "no market"),
+            entry["decision"],
+            entry["risk"],
+            "warnings",
+            entry.get("warnings", []),
+            flush=True,
+        )
+    return fresh
+
+
+def main(argv=None):
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(
+        description="Local paper team. No live order support."
+    )
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--once", action="store_true", help="Run one paper cycle and exit"
+    )
+    modes.add_argument(
+        "--status", action="store_true", help="Show journal freshness and stop state"
+    )
+    modes.add_argument(
+        "--halt", action="store_true", help="Persistently block new simulated fills"
+    )
+    args = parser.parse_args(argv)
+    if not Path("team.json").is_file():
+        parser.error("Run from the project root containing team.json")
+    if (
+        not (args.halt or args.status)
+        and os.getenv("KALSHI_LIVE_TRADING_ENABLED", "false").strip().lower() != "false"
+    ):
+        parser.error(
+            "Set KALSHI_LIVE_TRADING_ENABLED=false. Only paper mode is supported."
+        )
     db = connect()
-    due = 0
-    while True:
-        if time.time() >= due:
-            errors = news(db)
-            due = time.time() + 120
-        cycle(db, json.loads(Path("team.json").read_text()), errors)
-        time.sleep(10)
+    try:
+        if args.halt:
+            with db:
+                db.execute("update control set halt=1 where id=1")
+            print("HALTED | new team paper fills blocked")
+            return 0
+        due = 0
+        while True:
+            try:
+                config = json.loads(Path("team.json").read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                parser.error("Cannot read team.json as UTF-8 JSON")
+            if args.status:
+                return 0 if report(db, config) else 1
+            if not due:
+                print(
+                    "PAPER ONLY | live orders disabled | starting public data checks",
+                    flush=True,
+                )
+            if time.time() >= due:
+                errors = news(db)
+                due = time.time() + 120
+            cycle(db, config, errors)
+            report(db, config)
+            if args.once:
+                return 0
+            time.sleep(10)
+    except KeyboardInterrupt:
+        print("Paper team stopped.")
+        return 0
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
