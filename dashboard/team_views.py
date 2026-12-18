@@ -6,14 +6,11 @@ import pandas as pd
 import streamlit as st
 from src.intelligence import METHODS, forward, evaluate
 from src.event_study import study
+from dashboard.paper import date
 
 
 def utc(t):
-    return (
-        pd.to_datetime(t, unit="s", utc=True).strftime("%d %b %H:%M:%S UTC")
-        if t
-        else "No update"
-    )
+    return date(t)
 
 
 def fresh(x, k, now):
@@ -165,7 +162,7 @@ def agents(db, latest, k, now):
         (
             "Chief Trading",
             decision,
-            f"{reason} · proposed side {x.get('side','—')} · edge {fmt('edge','.2%')}",
+            f"{reason} · cash ${fmt('cash_before')} · budget ${fmt('budget')} · proposed side {x.get('side','—')} · edge {fmt('edge','.2%')}",
         ),
         (
             "Technical Analyst",
@@ -199,7 +196,7 @@ def agents(db, latest, k, now):
         (
             "Risk Manager",
             "Approved" if risk == "Approved" else "No authorization",
-            risk,
+            f"{risk} · open cost ${fmt('exposure')}",
         ),
         (
             "Execution",
@@ -220,7 +217,8 @@ def agents(db, latest, k, now):
         if i % 3 == 0:
             cols = st.columns(3)
         with cols[i % 3].container(border=True):
-            st.caption(role)
+            st.caption(role + " · " + ("Updated" if x else "Waiting"))
+            st.caption(utc(tick[0] if tick else None))
             st.markdown(f"**{rec}**")
             st.write(detail)
     st.caption(

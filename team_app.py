@@ -5,7 +5,7 @@ from contextlib import closing
 import streamlit as st
 import plotly.graph_objects as go
 from src.team import *
-from dashboard import team_views
+from dashboard import team_views, paper
 
 st.set_page_config(page_title="Kalshi AI Trading Team", layout="wide")
 st.markdown(
@@ -20,9 +20,9 @@ h2,h3{color:#f5c5d5} [data-testid=stVerticalBlockBorderWrapper]{border-color:#47
     unsafe_allow_html=True,
 )
 # Bootstrap once per full script run. Never capture a connection in a fragment.
-with closing(connect()):
-    pass
-k = read("team.json")
+with closing(connect()) as bootstrap:
+    k = wallet.config(bootstrap, read("team.json"))
+del bootstrap
 pages = [
     "Overview",
     "BTC Trading",
@@ -32,11 +32,12 @@ pages = [
     "News Intelligence",
     "Performance Analytics",
     "Strategy Lab",
+    "Settings",
 ]
 st.sidebar.title("◈  Kalshi")
 page = st.sidebar.radio("Workspace", pages)
 st.sidebar.caption(
-    "PAPER ONLY   /   UTC\n\nStop applies only to this team worker. Legacy processes run independently."
+    "PAPER ONLY   /   Eastern\n\nStop applies only to this team worker. Legacy processes run independently."
 )
 
 
@@ -49,7 +50,7 @@ def dt(t):
 
 
 def clock(t):
-    return dt(t).strftime("%H:%M") if t else "—"
+    return paper.et(t).strftime("%H:%M") if t else "—"
 
 
 def money(v):
@@ -90,7 +91,7 @@ def render_timers(db):
         label = " · ".join(a for a, _ in assets)
         nxt = " · ".join(a + " " + clock(t) for a, t in assets)
         col.markdown(
-            f'<div class="clock">{label} OPEN · UNTIL CLOSE<b>{m:02}:{s:02}</b>{clock(start)} – {clock(end)} UTC　 /　 Next listed open　{nxt}</div>',
+            f'<div class="clock">{label} OPEN · UNTIL CLOSE<b>{m:02}:{s:02}</b>{clock(start)} – {clock(end)} ET　 /　 Next listed open　{nxt}</div>',
             unsafe_allow_html=True,
         )
 
@@ -100,7 +101,10 @@ def account(now):
     snap = read(folder / "account_snapshot.json")
     status = read(folder / "account_status.json")
     st.subheader("Kalshi account  ·  read only")
-    st.caption("Last snapshot  " + str(snap.get("timestamp", "Never")))
+    st.caption(
+        "Last successful sync · "
+        + (paper.date(stamp(snap["timestamp"])) if snap.get("timestamp") else "Never")
+    )
     if not (
         snap.get("mode") == "read_only"
         and snap.get("environment") == "production"
@@ -108,7 +112,13 @@ def account(now):
         and 0 <= now - stamp(snap["timestamp"]) < 120
     ):
         st.warning("Account disconnected or stale. Balances hidden.")
+        with st.expander("Connect a read-only account"):
+            st.write(
+                "Set KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PATH in the private local .env. Keep the key outside Git and never paste it into chat. Set KALSHI_LIVE_TRADING_ENABLED=false."
+            )
+            st.code("python -m src.account_sync --balance-only --interval 30")
         return
+    st.success("Connected · read-only exchange snapshot")
     b = snap["balance"]
     cash = b["balance"] / 100
     value = b["portfolio_value"] / 100
@@ -127,7 +137,11 @@ def account(now):
             "Cash": money(cash),
             "Position value": money(value),
             "Position exposure": money(exposure),
-            "Reserved": "Unavailable",
+            "Reserved": (
+                money(b["reserved_balance"] / 100)
+                if type(b.get("reserved_balance")) is int
+                else "Unavailable"
+            ),
         }
     )
     if not positions["complete"]:
@@ -138,89 +152,14 @@ def account(now):
         st.dataframe(positions["market_positions"])
 
 
-def portfolio(trades, latest, now):
-    opened = trades[trades.closed.isna()].copy()
-    closed = trades[trades.closed.notna()].copy()
-
-    def mark(r):
-        x = latest.get(r.a, {})
-        if (
-            x.get("ticker") == r.ticker
-            and 0 <= now - x.get("quoted", 0) <= k["max_age"]
-            and now < r.expiry
-        ):
-            return 1 - x["DOWN" if r.side == "UP" else "UP"]
-
-    opened["bid"] = [mark(r) for r in opened.itertuples()]
-    opened["value"] = pd.to_numeric(opened.bid) * opened.n
-    opened["unrealized"] = opened.value - opened.entry * opened.n - opened.fee
-    u = opened.unrealized.sum(skipna=False)
-    today = dt(now).normalize()
-    periods = {
-        "Today": today,
-        "Week": today - pd.Timedelta(days=today.weekday()),
-        "Month": today.replace(day=1),
-        "Lifetime": dt(0),
-    }
-    st.subheader("Paper performance")
-    st.caption(
-        "UTC · Monday weeks · Realized by settlement sync, net of entry fees. Net includes the current open book once per view. No exit fee until realized."
-    )
-    for col, (name, start) in zip(st.columns(4), periods.items()):
-        p = closed[closed.closed >= start.timestamp()].pnl.astype(float)
-        net = p.sum() + u
-        col.metric(
-            name, money(net), ("Profit" if net > 0 else "- Loss") if net else None
-        )
-        col.caption(f"Realized {money(p.sum())}  ·  Open {money(u)}")
-        col.write(
-            f"{len(p)} trades · {(p>0).sum()}W / {(p<0).sum()}L · "
-            + (f"{(p>0).mean():.0%}" if len(p) else "—")
-        )
-    st.subheader("Open positions")
-    if opened.empty:
-        st.caption("No team positions.")
-    else:
-        st.dataframe(
-            opened.assign(expiry=dt(opened.expiry)).drop(
-                columns=["closed", "exit", "pnl"]
-            ),
-            hide_index=True,
-        )
-    st.subheader("Closed positions")
-    c, d = st.columns(2)
-    asset = c.selectbox("Asset", ["All", *k["assets"]])
-    span = d.selectbox("Period", ["Lifetime", "Today", "Week", "Month", "Custom"])
-    if asset != "All":
-        closed = closed[closed.a == asset]
-    if span == "Custom":
-        dates = st.date_input("UTC range", (today.date(), today.date()))
-        if len(dates) != 2:
-            return
-        closed = closed[
-            (closed.closed >= pd.Timestamp(dates[0], tz="UTC").timestamp())
-            & (closed.closed < pd.Timestamp(dates[1], tz="UTC").timestamp() + 86400)
-        ]
-    else:
-        closed = closed[closed.closed >= periods[span].timestamp()]
-    if closed.empty:
-        st.caption("No matching settlements.")
-    else:
-        st.dataframe(
-            closed.assign(t=dt(closed.t), closed=dt(closed.closed)).drop(
-                columns="expiry"
-            ),
-            hide_index=True,
-        )
-
-
-@st.fragment(run_every=5)
+@st.fragment(run_every=None if page == "Settings" else k["refresh_seconds"])
 def show():
     with closing(connect(initialize=False)) as db:
         render_page(db)
 
 
 def render_page(db):
+    k = wallet.config(db, read("team.json"))
     now = int(time.time())
     latest = {}
     for a in k["assets"]:
@@ -250,9 +189,16 @@ def render_page(db):
             for a in k["assets"]
         )
     )
-    tr = query(db, "select * from trades order by t")
+    if page == "Settings":
+        paper.settings(db, k, wallet.state(db, k, now))
+        return
+    with db:
+        db.execute("begin")
+        s = wallet.state(db, k, now)
+        tr = query(db, "select * from trades order by t")
     if page == "Overview":
         timers()
+        paper.overview(s, k)
         account(now)
     if page in pages[:3]:
         assets = ["BTC", "ETH"] if page == "Overview" else [page[:3]]
@@ -272,6 +218,7 @@ def render_page(db):
                 p = x.get("prob")
                 if (
                     p
+                    and x.get("model")
                     and (
                         a != "ETH"
                         or (
@@ -284,7 +231,7 @@ def render_page(db):
                     and now - x["predicted"] <= k["prediction_age"]
                     and now - x["quoted"] <= k["max_age"]
                 ):
-                    st.caption(f"{x['model']} · {dt(x['predicted'])}")
+                    st.caption(f"{x['model']} · {paper.date(x['predicted'])}")
                     st.progress(p, text=f"UP {p:.1%}   /   DOWN {1-p:.1%}")
                 else:
                     st.caption("Prediction unavailable")
@@ -304,7 +251,7 @@ def render_page(db):
                     x.get("risk", "Waiting for data"),
                 )
                 st.caption(
-                    f"{x.get('regime','—')}  ·  News {x.get('news',{}).get('sentiment','—')}  ·  Exposure {money((o.n*o.entry+o.fee).sum())}"
+                    f"{x.get('regime','—')}  ·  News {x.get('news',{}).get('sentiment','—')}  ·  Exposure {money(o.basis.sum()/100)}"
                 )
                 if x.get("news"):
                     st.text(x["news"]["title"])
@@ -345,7 +292,7 @@ def render_page(db):
                     ),
                 )
             st.caption("Approvals are synchronous. No pending queue.")
-        portfolio(tr, latest, now)
+        paper.positions(db, s, k, now, page[:3] if page in pages[1:3] else None)
     elif page == "Model Intelligence":
         team_views.models(db, latest, k, now, read)
     elif page == "AI Team":
@@ -411,6 +358,7 @@ def render_page(db):
             else:
                 st.info("Awaiting settled predictions.")
         else:
+            paper.research(db, s)
             for a, g in tr.dropna(subset=["closed"]).sort_values("closed").groupby("a"):
                 p = g.pnl.astype(float)
                 curve = p.cumsum()
@@ -445,7 +393,7 @@ def render_page(db):
                     """with f as (select a,result,json_extract(payload,'$.prob') p,row_number() over(partition by ticker order by t,journal.rowid) rn from journal join outcomes on ticker=json_extract(payload,'$.ticker') where json_extract(payload,'$.prob') is not null) select a,cast(p*10 as integer) decile,count(*) samples,avg(p) forecast,avg(result) observed,avg((p>=0.5)=result) accuracy,avg((p-result)*(p-result)) brier from f where rn=1 group by a,decile""",
                 )
             )
-            portfolio(tr, latest, now)
+            paper.positions(db, s, k, now, page[:3] if page in pages[1:3] else None)
 
 
 show()

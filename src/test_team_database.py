@@ -43,9 +43,9 @@ class DashboardDatabaseTests(unittest.TestCase):
         def local(**kwargs):
             return connect(self.root, **kwargs)
 
-        with patch.dict(sys.modules, streamlit=st), patch.object(
-            team, "connect", local
-        ):
+        with patch("dashboard.paper.st", st), patch(
+            "dashboard.team_views.st", st
+        ), patch.dict(sys.modules, streamlit=st), patch.object(team, "connect", local):
             app = runpy.run_path(
                 str(Path(__file__).resolve().parents[1] / "team_app.py")
             )
