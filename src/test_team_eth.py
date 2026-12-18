@@ -198,6 +198,7 @@ class V4Pipeline(unittest.TestCase):
                     ]
                 )
                 self.assertEqual(result["decision"], "Paper UP", result)
+                self.assertEqual(len(result["methods"]), 6)
                 self.assertEqual(result["prob"], record["probability_selected"])
                 self.assertEqual(
                     db.execute("select ticker from trades").fetchone()[0], TICKER

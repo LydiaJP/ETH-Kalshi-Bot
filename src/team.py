@@ -8,6 +8,7 @@ from xml.etree import ElementTree
 import requests
 import pandas as pd
 from src.kalshi_client import KalshiClient
+from src.intelligence import probabilities
 from src.team_eth import EthProducer, validate_live, diagnose
 
 ROOT = Path("data/team")
@@ -131,6 +132,7 @@ def news(db):
     errors = []
     for source, url in [
         ("Fed", "https://www.federalreserve.gov/feeds/press_all.xml"),
+        ("ECB", "https://www.ecb.europa.eu/rss/press.html"),
         ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
         ("BLS", "https://www.bls.gov/feed/bls_latest.rss"),
         ("SEC", "https://www.sec.gov/newsroom/press-releases.rss"),
@@ -138,9 +140,18 @@ def news(db):
         try:
             r = requests.get(url, timeout=5)
             r.raise_for_status()
-            for i in ElementTree.fromstring(r.content).iter("item"):
+            items = list(ElementTree.fromstring(r.content).iter("item"))
+            if not items:
+                raise ValueError("Empty RSS")
+            for i in items:
                 title = i.findtext("title", "").strip()
-                pub = int(parsedate_to_datetime(i.findtext("pubDate")).timestamp())
+                try:
+                    date = parsedate_to_datetime(i.findtext("pubDate"))
+                    if date.tzinfo is None:
+                        continue
+                    pub = int(date.timestamp())
+                except (ValueError, TypeError, OverflowError):
+                    continue
                 key = re.sub("[^a-z0-9]", "", title.lower())
                 if not key or pub > time.time():
                     continue
@@ -163,9 +174,16 @@ def news(db):
                             ("Commentary", "opinion|analysis|why "),
                             ("Security", "hack|exploit|breach"),
                             ("ETF", "etf"),
-                            ("Macro", "inflation|rate|fed|gdp|war"),
+                            (
+                                "Macro",
+                                r"inflation|interest rate|fed\b|gdp|war|payroll|monetary|cpi",
+                            ),
                             ("Regulation", "sec |regulat|lawsuit"),
                             ("Exchange", "coinbase|binance"),
+                            (
+                                "Institutional",
+                                "treasury|institutional|blackrock|fidelity",
+                            ),
                             ("Protocol", "fork|upgrade"),
                         ]
                         if match(p)
@@ -256,6 +274,9 @@ def forecast(a, c, x, now, limits, producer=None):
             raise ValueError(reason)
         validate_live(p, x, now, limits["prediction_age"])
         x.update(
+            methods=probabilities(p),
+            complete=p.get("missing_features") == 0,
+            max_quote_age=limits["max_age"],
             observation=stamp(p["decision_time"]),
             source=p["source"],
             received=stamp(p["kalshi_received_at"]),

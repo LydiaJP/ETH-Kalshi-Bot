@@ -7,7 +7,8 @@ from decimal import Decimal
 
 import requests
 from dotenv import load_dotenv
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import serialization, hashes
+from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
 )
@@ -57,8 +58,8 @@ class KalshiAuth:
                     "Unsupported private key format."
                 ) from None
 
-        if not isinstance(key, Ed25519PrivateKey):
-            raise TypeError("Expected an Ed25519 private key.")
+        if not isinstance(key, (rsa.RSAPrivateKey, Ed25519PrivateKey)):
+            raise TypeError("Expected an RSA or Ed25519 private key.")
 
         return key
 
@@ -69,7 +70,14 @@ class KalshiAuth:
             timestamp + "GET" + path.split("?")[0]
         ).encode("utf-8")
 
-        signature = self.private_key.sign(message)
+        if isinstance(self.private_key, rsa.RSAPrivateKey):
+            signature = self.private_key.sign(
+                message,
+                padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH),
+                hashes.SHA256(),
+            )
+        else:
+            signature = self.private_key.sign(message)
 
         return {
             "KALSHI-ACCESS-KEY": self.key_id,
@@ -103,14 +111,14 @@ def main():
     print("KALSHI AUTHENTICATION TEST")
     print("=" * 55)
     print("Environment: Production")
-    print("Authentication: Ed25519")
+    print("Authentication: signed GET")
     print("Access mode: Read-only")
     print("Live trading: DISABLED")
 
     try:
         client = KalshiAuth()
         print("\nPASS: Credentials loaded")
-        print("PASS: Ed25519 private key loaded")
+        print("PASS: private key loaded")
 
         data = client.get_balance()
 

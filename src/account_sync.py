@@ -48,7 +48,8 @@ def atomic_write(path, data):
 
 class AccountSync:
 
-    def __init__(self):
+    def __init__(self, balance_only=False):
+        self.balance_only = balance_only
         self.client = KalshiAccount()
         self.successful_cycles = 0
         self.failed_cycles = 0
@@ -72,7 +73,17 @@ class AccountSync:
 
     def refresh(self):
         try:
-            snapshot = self.client.snapshot()
+            if self.balance_only:
+                balance = self.client.get_balance()
+                if any(type(balance.get(key)) is not int for key in ("balance", "portfolio_value")):
+                    raise ValueError("Expected balances in cents")
+                snapshot = dict(
+                    timestamp=utc_now(), mode="read_only", environment="production",
+                    live_trading_enabled=False, balance=balance,
+                    positions={"complete": False, "market_positions": []},
+                )
+            else:
+                snapshot = self.client.snapshot()
 
             atomic_write(SNAPSHOT_FILE, snapshot)
 
@@ -163,12 +174,14 @@ def main():
         default=5,
     )
 
+    parser.add_argument("--balance-only", action="store_true",
+                        help="Fetch only the signed portfolio balance")
     args = parser.parse_args()
 
     if args.interval < 5:
         parser.error("Minimum refresh interval is 5 seconds.")
 
-    sync = AccountSync()
+    sync = AccountSync(balance_only=args.balance_only)
 
     success = sync.run(
         interval=args.interval,

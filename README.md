@@ -93,3 +93,75 @@ Confirm HALTED, then press **Ctrl+C** in terminal 1 and terminal 2 separately. T
 * Linux Python 3.12 checks covered the test suite, public market reads, worker startup, Streamlit health, page loading and paper controls. Windows PowerShell, private account access and trained model performance remain unverified.
 
 See [architecture](ARCHITECTURE_TEAM.md) and [operating assumptions](TEAM_RUNBOOK.md).
+
+## Model Intelligence and restart on Windows
+
+Stop the old worker and dashboard with Ctrl+C in their terminals. If you used --halt, it persists until Resume paper. Keep local model, history, data/team and credential files in place. Resolve any Git conflicts or local changes before switching branches. From VS Code PowerShell with an existing .venv, run the following in order. Stop on any error.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
+git status --short --branch
+git fetch origin
+git switch team/paper-command-center
+git pull --ff-only origin team/paper-command-center
+git log -1 --oneline
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest discover -v
+.\.venv\Scripts\python.exe -m src.intelligence
+```
+
+The last command needs data/holdout_predictions_v4.csv from the original V4 training run. It reads the six saved probability columns, contract metadata, targets, settlement times, prices, spreads and volume. It writes data/team/eth_research.json and never fits an ETH model. Repeat after changing thresholds or inputs. If the holdout is unavailable, current and forward views can still run.
+
+Start terminal 1 in that directory.
+
+```powershell
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m src.team
+```
+
+Start terminal 2.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
+.\.venv\Scripts\python.exe -m streamlit run team_app.py --server.address 127.0.0.1 --server.port 8501
+```
+
+Open http://127.0.0.1:8501 and choose Model Intelligence. The first synchronized observation shows six forecasts. The forward table needs newly recorded forecasts and finalized results. Pre-upgrade records lack the full forecast vector. Use the verification and safe shutdown commands above.
+
+### How to interpret the research
+
+* The V4 trainer picked the minimum mean walk-forward log loss before the final historical test. Raw Market was selected in the validated Windows bundle. Its probability comes from the market midpoint. The training criterion does not optimize net profit. The optional models/training_report_v4.json supplies per-method fold averages. The holdout has already been examined and is exploratory. Parity only checks reproducibility.
+* Raw Market, Calibrated Market, ETH Only, Kalshi Only, Combined and Market Correction each retain their own probability in the journal for each matched ETH observation. Forward scoring deduplicates by ticker and completed minute and joins finalized outcomes. Classification scores use observations, which are correlated within a contract. UP precision uses a 50% cutoff. Calibration error is the count-weighted absolute forecast versus realized frequency gap in ten probability bins. Lower Brier and log loss are better.
+* Each method gets an independent one-contract shadow strategy. Require the configured probability and net edge at signal time and recheck that edge with the original probability at the next recorded quote. Historical delay is exactly one minute. Forward delay is 10–100 seconds. Never cross a ticker or enter inside the closing buffer. Use recorded side asks with spread already included, spread and consistency limits, configured slippage and an estimated taker fee rounded up to cents. Historical positive volume is a liquidity proxy. Forward snapshots require displayed depth on both sides. No queue, partial-fill, market-impact or shared portfolio simulation. Forward replay uses current settings, even when paper entries were halted. Only the existing selected model can drive the separate paper ledger.
+* EV is predicted payout less simulated cost per fill. Net is realized settlement payout less cost and fees. Profit factor divides gains by absolute losses and is blank without losses. Maximum drawdown tracks the cumulative settled dollar P&L from zero. Review trade counts alongside returns. A zero with no fills is no evidence of profitability.
+* Equal mean averages six probabilities. Two inputs averages ETH Only and Kalshi Only. Compare the direction-agreement and disagreement subsets separately. Qualified rows require each model to have Brier below 0.25 on at least 30 earlier settled contracts in the same context. These are separate checks, not proof of statistical independence. Adaptive starts at Raw Market and chooses the lowest past Brier after 30 contracts per context. Context uses direction from the first observed price, expanding return volatility and five-minute time-remaining buckets. Only one score per ticker per bucket contributes, after settlement is known. No experiment promotes models. Reserve new untouched periods and forward paper results for confirmation.
+
+### Optional read-only account monitor
+
+Use an exchange read-only key. Keep KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PATH in the ignored local .env, with KALSHI_LIVE_TRADING_ENABLED=false. Use a private PEM outside Git. Never post the key or .env. The client supports RSA-PSS SHA-256 and retains legacy Ed25519 signing. Use one sync process. The balance-only path requests only GET /portfolio/balance. It cannot calculate position exposure or reserved capital. The full read-only snapshot remains available by omitting --balance-only.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m src.account_sync --balance-only --once
+```
+
+After a successful check, keep this running in that terminal. Stop with Ctrl+C.
+
+```powershell
+.\.venv\Scripts\python.exe -m src.account_sync --balance-only --interval 30
+```
+
+### Optional independent BTC experiment
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
+.\.venv\Scripts\python.exe -m src.btc_research
+```
+
+This fetches up to 500 settled KXBTC15M outcomes and public Coinbase BTC-USD minute candles. It uses only candles completed by minute five, with contiguous history, multi-horizon returns, volatility, volume and range. An XGBoost candidate uses the first 80% with a settlement cutoff before the final 20%. Each timestamped data/team/BTC/research directory holds raw data, features, candidate, predictions and scores. Strategy Lab shows the latest local report. No BTC signal file is written. This small test cannot establish profitability or replace forward validation. Repeated runs overlap.
+
+### News and agent views
+
+AI Team shows the latest worker cycle, actual model confidence when available, technical signal strength and deterministic decisions. News Intelligence includes ECB releases and a headline study. It compares both assets with up to 50 earlier events of matching category and sentiment, using price windows complete by first receipt. The reference is the last close before the publication minute. The endpoint rounds up to a completed minute. Volatility change uses 15 one-minute log returns in basis points. Missing observations stay blank. Headline sentiment, deduplication and asset tagging are heuristic. Feed failures reduce coverage. Price reactions are descriptive and do not establish causation.

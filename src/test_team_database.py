@@ -27,6 +27,7 @@ class DashboardDatabaseTests(unittest.TestCase):
         st = MagicMock()
         st.fragment.side_effect = lambda **kw: lambda fn: fn
         st.sidebar.radio.return_value = "AI Team"
+        st.radio.return_value = "ETH"
 
         def columns(spec):
             result = [

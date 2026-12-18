@@ -5,6 +5,7 @@ from contextlib import closing
 import streamlit as st
 import plotly.graph_objects as go
 from src.team import *
+from dashboard import team_views
 
 st.set_page_config(page_title="Kalshi AI Trading Team", layout="wide")
 st.markdown(
@@ -14,7 +15,7 @@ st.markdown(
 [data-testid=stMetric],.clock{background:#201d26;border:1px solid #39323f;padding:16px;border-radius:18px}
 .clock{text-align:center;background:linear-gradient(120deg,#38242f,#241f30);color:#f2b4c8;letter-spacing:.09em}
 .clock b{display:block;font:600 clamp(52px,8vw,110px) monospace;letter-spacing:-.07em;color:#ffe0eb}
-h2,h3{color:#dfcafa} .stButton button{border-color:#ef92aa;color:#ffbace}
+h2,h3{color:#f5c5d5} [data-testid=stVerticalBlockBorderWrapper]{border-color:#473340} [data-testid=stMetricValue]{color:#ffe1ec} [data-baseweb=tab-highlight]{background:#ea9eba} .stButton button{border-color:#ef92aa;color:#ffbace}
 </style>""",
     unsafe_allow_html=True,
 )
@@ -26,6 +27,7 @@ pages = [
     "Overview",
     "BTC Trading",
     "ETH Trading",
+    "Model Intelligence",
     "AI Team",
     "News Intelligence",
     "Performance Analytics",
@@ -128,6 +130,10 @@ def account(now):
             "Reserved": "Unavailable",
         }
     )
+    if not positions["complete"]:
+        st.caption(
+            "Full position details unavailable. Exposure and reserves are not inferred."
+        )
     with st.expander("Exchange positions"):
         st.dataframe(positions["market_positions"])
 
@@ -340,42 +346,26 @@ def render_page(db):
                 )
             st.caption("Approvals are synchronous. No pending queue.")
         portfolio(tr, latest, now)
+    elif page == "Model Intelligence":
+        team_views.models(db, latest, k, now, read)
     elif page == "AI Team":
-        for name, keys in {
-            "Chief": ["decision", "reason", "edge"],
-            "Technical": ["RSI", "MACD", "direction", "strength"],
-            "Prediction": ["model", "prob"],
-            "News": ["news", "historical_mean", "samples"],
-            "Market": ["ticker", "UP", "DOWN", "spread"],
-            "Regime": ["regime", "cross"],
-            "Risk": ["risk"],
-            "Execution": ["decision", "price", "fee", "n"],
-            "Research": ["cross", "samples"],
-        }.items():
-            with st.expander(name):
-                st.json(
-                    {a: {key: x.get(key) for key in keys} for a, x in latest.items()}
-                )
-        st.dataframe(query(db, "select * from journal order by rowid desc limit 100"))
+        team_views.agents(db, latest, k, now)
     elif page == "News Intelligence":
-        st.caption(
-            "Headline heuristics · close-to-close returns from the minute preceding publication. Empty horizons lack observations."
-        )
-        for e in db.execute(
-            "select * from news order by published desc limit 30"
-        ).fetchall():
-            with st.expander(e["title"]):
-                st.write(
-                    str(dt(e["published"])),
-                    e["source"],
-                    e["assets"],
-                    e["category"],
-                    e["sentiment"],
-                )
-                st.json({a: reactions(db, a, e, now) for a in k["assets"]})
+        team_views.events(db, now)
     else:
         if page == "Strategy Lab":
             from src.team_lab import FEATURES, samples, evaluate
+
+            reports = sorted(Path("data/team/BTC/research").glob("*/report.json"))
+            if reports:
+                btc = read(reports[-1])
+                st.subheader("BTC candidate · research only")
+                st.caption(
+                    f"{btc['train']} training contracts · {btc['holdout']} test contracts · five minutes after opening"
+                )
+                st.dataframe(pd.DataFrame(btc["scores"]).T)
+                if "momentum_accuracy" in btc:
+                    st.caption(f"Momentum baseline {btc['momentum_accuracy']:.1%}")
 
             with st.form("lab"):
                 target = st.selectbox("Independent model study", ["BTC", "ETH"])
