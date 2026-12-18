@@ -9,7 +9,7 @@ from src.event_study import study
 from dashboard.paper import date
 
 
-def utc(t):
+def eastern(t):
     return date(t)
 
 
@@ -30,7 +30,7 @@ def report(data):
         st.info("Waiting for observations and confirmed settlements.")
         return
     st.caption(
-        f"{data['contracts']:,} contracts  ·  {data['rows']:,} forecasts  ·  {data['eligible_pairs']:,} eligible quote pairs  ·  {utc(data['first'])} – {utc(data['last'])}"
+        f"{data['contracts']:,} contracts  ·  {data['rows']:,} forecasts  ·  {data['eligible_pairs']:,} eligible quote pairs  ·  {eastern(data['first'])} – {eastern(data['last'])}"
     )
     f = pd.DataFrame(data["scores"]).set_index("Method")
     st.dataframe(
@@ -53,6 +53,12 @@ def report(data):
     )
     with st.expander("Calibration by UP probability decile"):
         st.dataframe(pd.DataFrame(data["bins"]).round(4), hide_index=True)
+    if data.get("regimes"):
+        with st.expander("Method results by observed regime"):
+            st.caption(
+                "Within-contract return and expanding volatility through the decision minute. Warm-up rows lack volatility history."
+            )
+            st.dataframe(pd.DataFrame(data["regimes"]).round(4), hide_index=True)
     with st.expander("Adaptive choices by observation"):
         st.bar_chart(pd.Series(data["choices"]), color="#efa6c0")
 
@@ -77,7 +83,7 @@ def models(db, latest, k, now, read):
         f"{max(values.values())-min(values.values()):.1%}" if values else "—",
     )
     if current:
-        st.caption(f"{x['ticker']}  ·  {utc(x['predicted'])}  ·  {x['risk']}")
+        st.caption(f"{x['ticker']}  ·  {eastern(x['predicted'])}  ·  {x['risk']}")
     else:
         st.info(x.get("error", "Waiting for a current six-method forecast."))
     scores = training.get("walk_forward_averages", {})
@@ -137,7 +143,7 @@ def agents(db, latest, k, now):
         "select t from journal where a=? order by rowid desc limit 1", (asset,)
     ).fetchone()
     st.caption(
-        f"{asset}  ·  Last cycle {utc(tick[0] if tick else None)}  ·  {x.get('ticker','No current contract')}"
+        f"{asset}  ·  Last cycle {eastern(tick[0] if tick else None)}  ·  {x.get('ticker','No current contract')}"
     )
     if not x:
         st.info("No recent worker decision.")
@@ -173,7 +179,7 @@ def agents(db, latest, k, now):
             "Prediction",
             ("UP" if p >= 0.5 else "DOWN") if p is not None else "Unavailable",
             (
-                f"{x.get('model','—')} · confidence {max(p,1-p):.1%} · {utc(x.get('predicted'))}"
+                f"{x.get('model','—')} · confidence {max(p,1-p):.1%} · {eastern(x.get('predicted'))}"
                 if p is not None
                 else x.get("error", "Waiting for fresh input")
             ),
@@ -181,7 +187,7 @@ def agents(db, latest, k, now):
         (
             "News Intelligence",
             news.get("sentiment", "No recent signal"),
-            news.get("title", "Monitor feeds") + " · " + utc(news.get("published")),
+            news.get("title", "Monitor feeds") + " · " + eastern(news.get("published")),
         ),
         (
             "Market Analyst",
@@ -213,12 +219,23 @@ def agents(db, latest, k, now):
             ),
         ),
     ]
+    tasks = [
+        "Rank proposals",
+        "Read price action",
+        "Check current odds",
+        "Review events",
+        "Check bid and ask depth",
+        "Classify volatility",
+        "Protect shared cash",
+        "Simulate fills",
+        "Compare outcomes",
+    ]
     for i, (role, rec, detail) in enumerate(roles):
         if i % 3 == 0:
             cols = st.columns(3)
         with cols[i % 3].container(border=True):
             st.caption(role + " · " + ("Updated" if x else "Waiting"))
-            st.caption(utc(tick[0] if tick else None))
+            st.caption(tasks[i] + " · " + eastern(tick[0] if tick else None))
             st.markdown(f"**{rec}**")
             st.write(detail)
     st.caption(
@@ -227,10 +244,12 @@ def agents(db, latest, k, now):
     st.subheader("Recent decisions")
     st.dataframe(
         pd.read_sql_query(
-            """select datetime(t,'unixepoch') UTC,json_extract(payload,'$.ticker') Contract,json_extract(payload,'$.decision') Decision,json_extract(payload,'$.risk') Reason from journal where a=? order by rowid desc limit 30""",
+            """select t,json_extract(payload,'$.ticker') Contract,json_extract(payload,'$.decision') Decision,json_extract(payload,'$.risk') Reason from journal where a=? order by rowid desc limit 30""",
             db,
             params=[asset],
-        ),
+        )
+        .assign(Eastern=lambda df: df.t.map(eastern))
+        .drop(columns="t"),
         hide_index=True,
     )
 
@@ -244,18 +263,21 @@ def events(db, now):
     if not rows:
         st.info("Waiting for first feed sync.")
         return
+    st.caption(
+        "Prior medians are historical comparisons. Predictive impact has not been validated."
+    )
     rows = [dict(row) for row in rows]
     event = st.selectbox("Study headline", rows, format_func=lambda e: e["title"])
     st.write(event["source"], event["assets"], event["category"], event["sentiment"])
     st.caption(
-        f"Published {utc(event['published'])} · first observed {utc(event['seen'])}"
+        f"Published {eastern(event['published'])} · first observed {eastern(event['seen'])}"
     )
     st.dataframe(pd.DataFrame(study(db, event, now)).round(4), hide_index=True)
     st.dataframe(
         pd.DataFrame(
             [
                 dict(
-                    Published=utc(r["published"]),
+                    Published=eastern(r["published"]),
                     Source=r["source"],
                     Assets=r["assets"],
                     Category=r["category"],

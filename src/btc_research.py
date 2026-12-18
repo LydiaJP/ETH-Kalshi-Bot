@@ -106,6 +106,25 @@ def train(frame, out):
     model = XGBClassifier(
         max_depth=2, n_estimators=40, learning_rate=0.05, random_state=7, n_jobs=1
     )
+    from sklearn.base import clone
+
+    folds = []
+    for part in np.array_split(np.arange(len(train) // 2, len(train)), 3):
+        check = train.iloc[part]
+        past = train[train.known < check.decision.min()]
+        if past.target.nunique() != 2:
+            continue
+        trial = clone(model).fit(past[FEATURES], past.target)
+        p = trial.predict_proba(check[FEATURES])[:, 1]
+        folds.append(
+            dict(
+                train=len(past),
+                tested=len(check),
+                accuracy=float(accuracy_score(check.target, p >= 0.5)),
+                momentum=float(((check.r5 > 0) == check.target).mean()),
+                brier=float(brier_score_loss(check.target, p)),
+            )
+        )
     model.fit(train[FEATURES], train.target)
     out.mkdir(parents=True, exist_ok=False)
     model.save_model(out / "candidate.json")
@@ -128,6 +147,7 @@ def train(frame, out):
         first=int(frame.decision.min()),
         last=int(frame.decision.max()),
         scores=scores,
+        development_folds=folds,
         momentum_accuracy=float(((test.r5 > 0) == test.target).mean()),
         deployed=False,
     )

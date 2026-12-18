@@ -194,6 +194,21 @@ def evaluate(frame, k, live=False):
     cfg = k["assets"]["ETH"]
     results = []
     bins = []
+    regimes = []
+    change = f.spot / g.spot.transform("first") - 1
+    volatility = (
+        g.spot.pct_change(fill_method=None)
+        .groupby(f.ticker)
+        .transform(lambda v: v.expanding(2).std())
+    )
+    context = pd.Series(
+        np.select(
+            [volatility.isna(), volatility > 0.001, change > 0.001, change < -0.001],
+            ["Warm-up", "High volatility", "Uptrend", "Downtrend"],
+            "Sideways",
+        ),
+        index=f.index,
+    )
     for name in METHODS + ["Equal mean", "Adaptive", "Two inputs"] + list(groups):
         mask = groups.get(name, pd.Series(True, index=f.index))
         p = f["Two inputs" if name in groups else name]
@@ -230,6 +245,21 @@ def evaluate(frame, k, live=False):
         cal.columns = ["Forecast", "Observed", "N"]
         for bucket, r in cal.iterrows():
             bins.append({"Method": name, "Decile": bucket, **r.to_dict()})
+        if name in METHODS:
+            for regime, subset in f.groupby(context):
+                z = subset.index
+                fills = net[net.index.isin(z)]
+                regimes.append(
+                    dict(
+                        Method=name,
+                        Regime=regime,
+                        Rows=len(z),
+                        Accuracy=float((up.loc[z] == y.loc[z]).mean()),
+                        Brier=float(((p.loc[z] - y.loc[z]) ** 2).mean()),
+                        Trades=len(fills),
+                        Net=float(fills.sum()),
+                    )
+                )
         results.append(
             {
                 "Method": name,
@@ -255,6 +285,7 @@ def evaluate(frame, k, live=False):
     return dict(
         scores=json.loads(pd.DataFrame(results).to_json(orient="records")),
         bins=bins,
+        regimes=regimes,
         choices=pd.Series(chosen).value_counts().to_dict(),
         rows=len(f),
         contracts=f.ticker.nunique(),
@@ -266,6 +297,17 @@ def evaluate(frame, k, live=False):
 
 if __name__ == "__main__":
     k = json.loads(Path("team.json").read_text(encoding="utf-8-sig"))
+    if Path("data/team/team.db").exists():
+        from src import wallet
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect("file:data/team/team.db?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            if db.execute(
+                "select 1 from sqlite_master where name='accounts'"
+            ).fetchone():
+                k = wallet.config(db, k)
     report = evaluate(historical(), k)
     if not report:
         raise SystemExit("No holdout observations")

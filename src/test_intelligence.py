@@ -70,6 +70,7 @@ class IntelligenceTests(unittest.TestCase):
         to_holdout(fixture(2)).to_csv(p, index=False)
         scores = mi.evaluate(mi.historical(p), self.k)
         json.dumps(scores, allow_nan=False)
+        self.assertEqual({r["Method"] for r in scores["regimes"]}, set(mi.METHODS))
         raw, cal = scores["scores"][:2]
         self.assertEqual(raw["Trades"], 0)
         self.assertEqual(cal["Trades"], 2)
@@ -148,6 +149,7 @@ class IntelligenceTests(unittest.TestCase):
         pd.testing.assert_series_equal(d.iloc[0], btc.dataset(m, raw).iloc[0])
         report = btc.train(d, self.root / "study")
         self.assertEqual(report["holdout"], 50)
+        self.assertEqual(len(report["development_folds"]), 3)
         self.assertFalse(report["deployed"])
 
     def test_event_cutoff(self):
@@ -192,3 +194,23 @@ class IntelligenceTests(unittest.TestCase):
             c.get("/portfolio/other")
         c.session.get.assert_called_once()
         c.session.post.assert_not_called()
+
+    def test_atom_and_fallback(self):
+        def get(url, **kwargs):
+            if "coindesk" in url:
+                raise ValueError("offline")
+            if "cointelegraph" in url:
+                return Mock(
+                    content=b"<rss><channel><item><title>Bitcoin ETF</title><pubDate>Tue, 07 Jan 2025 09:00:00 GMT</pubDate></item></channel></rss>"
+                )
+            return Mock(
+                content=b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>CPI release</title><published>2025-01-01T08:00:00-05:00</published></entry></feed>'
+            )
+
+        with patch.object(team.requests, "get", side_effect=get):
+            self.assertEqual(team.news(self.db), ["CoinDesk"])
+            team.news(self.db)
+        rows = self.db.execute("select * from news order by published").fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["published"], team.stamp("2025-01-01T13:00:00Z"))
+        self.assertEqual(rows[1]["source"], "Cointelegraph")

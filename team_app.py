@@ -311,6 +311,11 @@ def render_page(db):
                     f"{btc['train']} training contracts · {btc['holdout']} test contracts · five minutes after opening"
                 )
                 st.dataframe(pd.DataFrame(btc["scores"]).T)
+                if btc.get("development_folds"):
+                    st.caption("Earlier expanding-window validation")
+                    st.dataframe(
+                        pd.DataFrame(btc["development_folds"]), hide_index=True
+                    )
                 if "momentum_accuracy" in btc:
                     st.caption(f"Momentum baseline {btc['momentum_accuracy']:.1%}")
 

@@ -137,18 +137,33 @@ def news(db):
         ("ECB", "https://www.ecb.europa.eu/rss/press.html"),
         ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
         ("BLS", "https://www.bls.gov/feed/bls_latest.rss"),
-        ("SEC", "https://www.sec.gov/newsroom/press-releases.rss"),
+        ("SEC", "https://www.sec.gov/news/pressreleases.rss"),
+        ("BLS CPI", "https://www.bls.gov/feed/cpi.rss"),
+        ("BLS jobs", "https://www.bls.gov/feed/empsit.rss"),
+        ("Cointelegraph", "https://cointelegraph.com/rss"),
+        ("Fed monetary", "https://www.federalreserve.gov/feeds/press_monetary.xml"),
     ]:
+        if source == "Cointelegraph" and "CoinDesk" not in errors:
+            continue
+        if source == "Fed monetary" and "Fed" not in errors:
+            continue
         try:
             r = requests.get(url, timeout=5)
             r.raise_for_status()
-            items = list(ElementTree.fromstring(r.content).iter("item"))
+            root = ElementTree.fromstring(r.content)
+            items = list(root.iter("item")) or root.findall("{*}entry")
+            valid = 0
             if not items:
                 raise ValueError("Empty RSS")
             for i in items:
-                title = i.findtext("title", "").strip()
+                title = i.findtext("{*}title", "").strip()
                 try:
-                    date = parsedate_to_datetime(i.findtext("pubDate"))
+                    published = i.findtext("{*}published")
+                    date = (
+                        datetime.fromisoformat(published)
+                        if published
+                        else parsedate_to_datetime(i.findtext("pubDate"))
+                    )
                     if date.tzinfo is None:
                         continue
                     pub = int(date.timestamp())
@@ -157,6 +172,7 @@ def news(db):
                 key = re.sub("[^a-z0-9]", "", title.lower())
                 if not key or pub > time.time():
                     continue
+                valid += 1
                 match = lambda pattern: bool(re.search(pattern, title, re.I))
                 assets = (
                     " ".join(
@@ -204,6 +220,8 @@ def news(db):
                         "insert or ignore into news values(?,?,?,?,?,?,?,?)",
                         (key, pub, int(time.time()), source, title, assets, cat, tone),
                     )
+            if not valid:
+                errors.append(source)
         except Exception:
             errors.append(source)
     return errors
