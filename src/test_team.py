@@ -110,3 +110,41 @@ class TeamTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 team.forecast("BTC", self.k["assets"]["BTC"], self.x, self.t, self.k)
+
+    def test_recent_candle_window_and_gap(self):
+        end = self.t // 60 * 60
+        rows = [[t, 1, 2, 1, 2, 3] for t in range(end - 3600, end, 60)]
+        with patch.object(team.time, "time", return_value=self.t), patch.object(
+            team.requests, "get"
+        ) as get:
+            get.return_value.json.return_value = rows
+            self.assertEqual(len(team.candles(self.db, "BTC")), 60)
+            self.assertEqual(get.call_args.kwargs["params"]["end"], end)
+            rows.pop(15)
+            with self.assertRaisesRegex(ValueError, "stale"):
+                team.candles(self.db, "BTC")
+
+    def test_cli(self):
+        import os
+
+        path = Path(self.db.execute("pragma database_list").fetchone()[2]).parent
+        connect = team.connect
+        with patch.object(
+            team, "connect", side_effect=lambda: connect(path)
+        ), patch.dict(
+            os.environ, {"KALSHI_LIVE_TRADING_ENABLED": "false"}
+        ), patch.object(
+            team, "news", return_value=[]
+        ), patch.object(
+            team, "inspect_market", side_effect=ValueError("Offline")
+        ), patch(
+            "builtins.print"
+        ):
+            self.assertEqual(team.main(["--status"]), 1)
+            self.assertEqual(team.main(["--once"]), 0)
+            self.assertEqual(team.main(["--status"]), 0)
+            self.assertEqual(team.main(["--halt"]), 0)
+            self.assertEqual(self.run_order(), "Emergency stop")
+            os.environ["KALSHI_LIVE_TRADING_ENABLED"] = "true"
+            with patch("sys.stderr"), self.assertRaises(SystemExit):
+                team.main(["--once"])
