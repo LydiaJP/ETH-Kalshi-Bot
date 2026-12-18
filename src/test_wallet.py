@@ -58,6 +58,40 @@ class WalletTests(unittest.TestCase):
         with self.db:
             wallet.settle(self.db, self.ticker, up, self.t + 601, self.k)
 
+    def test_saved_numeric_settings(self):
+        settings = dict(
+            loss_streak=3.0, exposure="2.00", mode="paper", live_trading_enabled=False
+        )
+        wallet.configure(self.db, settings, 5000, True)
+        raw = wallet.config(self.db, self.k, raw=True)
+        self.assertEqual(set(team.paper_config.legacy_rejections(raw)), set(settings))
+        self.assertEqual(self.order()["decision"], "Paper UP")
+        self.assertLessEqual(self.state()["exposure"], 200)
+        self.assertEqual(wallet.config(self.db, self.k, raw=True), raw)
+
+    def test_invalid_settings_block_both_assets(self):
+        for key, value in [
+            ("loss_streak", 2.5),
+            ("exposure", True),
+            ("size_pct", "bad"),
+            ("fee_rate", float("nan")),
+            ("stop_pct", 0),
+            ("max_age", -1),
+            ("live_trading_enabled", True),
+        ]:
+            old = self.k.copy()
+            self.k[key] = value
+            for a in ("ETH", "BTC"):
+                x = self.order(a=a)
+                self.assertEqual(x["decision"], "NO TRADE")
+                self.assertIn(
+                    key if key != "live_trading_enabled" else "paper mode", x["risk"]
+                )
+            self.k = old
+        self.assertFalse(self.state()["rows"])
+        self.k.update(mode="paper", loss_streak="3")
+        self.assertEqual(self.order(a="BTC")["decision"], "Paper UP")
+
     def test_default_and_persistence(self):
         self.assertEqual(self.state()["cash"], 5000)
         self.assertEqual(self.state()["budget"], 500)
@@ -238,4 +272,5 @@ class WalletTests(unittest.TestCase):
             monitor.thread.join(5)
             session.get.assert_called_once()
             session.post.assert_not_called()
+            self.assertIsNotNone(monitor.last_scan)
         self.assertFalse(self.state()["opened"])

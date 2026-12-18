@@ -65,7 +65,9 @@ def account(db):
     return db.execute("select * from accounts order by id desc limit 1").fetchone()
 
 
-def config(db, base):
+def config(db, base, *, raw=False):
+    from src.paper_config import normalize
+
     a = account(db)
     updated = json.loads(a["settings"])
     out = {**base, **updated, "paper_cash": a["initial"] / 100}
@@ -73,7 +75,7 @@ def config(db, base):
         sym: {**c, **updated.get("assets", {}).get(sym, {})}
         for sym, c in base["assets"].items()
     }
-    return out
+    return out if raw else normalize(out)
 
 
 def configure(db, settings, initial, confirmed, reset=False, expected=None):
@@ -437,6 +439,7 @@ class Monitor:
     def __init__(self, connect, load):
         self.connect = connect
         self.load = load
+        self.last_scan = None
         self.stop = Event()
         self.thread = Thread(target=self.run, daemon=True, name="paper-stop")
 
@@ -477,6 +480,7 @@ class Monitor:
                             except Exception:
                                 pass
                         mark(db, ticker, book, t, None, k)
+                    self.last_scan = time.time()
                 except Exception as exc:
                     print("Stop monitor:", type(exc).__name__, flush=True)
                 self.stop.wait(2)

@@ -40,6 +40,18 @@ Set-Location -LiteralPath 'C:\Users\19107\ETH-Kalshi-Bot-demo'
 (Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:8501/_stcore/health').Content
 ```
 
+For an end-to-end paper check run this from terminal 3 while the continuous worker runs.
+
+```powershell
+$env:KALSHI_LIVE_TRADING_ENABLED = 'false'
+.\.venv\Scripts\python.exe -m src.paper_check
+$LASTEXITCODE
+```
+
+The command runs simulated V4, order, stop and accounting tests with temporary databases, then opens the existing ledger read-only. It reports any field the previous validator would have rejected, its type and source. Saved dashboard settings override team.json. Numeric settings are normalized in memory. Invalid limits still block both assets. A $50 account targets $5 at 10% sizing but the $2 combined exposure cap includes entry fees. Daily, total and drawdown loss budgets can reduce size further.
+
+Exit 0 means the isolated tests passed and there is recent worker and stop scan evidence plus complete V4 observations across three consecutive ETH contracts including the current one. Exit 2 means more ETH evidence is needed. Retry several minutes into the third contract or later. Exit 1 indicates a failed check, halt, missing marks or stale worker. Check individual decisions. Insufficient edge can be normal. BTC needs independent model output. This check does not require a fill, confirm BTC readiness or guarantee a stop price.
+
 To block new entries, run the following in terminal 3. Check HALTED and inspect open positions. While the worker runs, stops and settlement continue. Wait for positions to close or request a paper exit before shutdown. Ctrl+C in each process stops it. No stops can execute while the worker is offline. Resume paper clears the persisted halt.
 
 ```powershell

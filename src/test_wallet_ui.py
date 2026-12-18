@@ -62,7 +62,9 @@ class PaperViews(unittest.TestCase):
                 app.text_input[0].set_value("SAVE")
                 app.button[1].click().run()
                 self.assertFalse(app.exception)
-                self.assertEqual(wallet.config(db, k)["size_pct"], 8)
+                saved = wallet.config(db, k)
+                self.assertEqual(saved["size_pct"], 8)
+                self.assertEqual(team.veto(db, {}, saved, t), "No approval")
                 self.assertEqual(
                     db.execute("pragma integrity_check").fetchone()[0], "ok"
                 )

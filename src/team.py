@@ -9,7 +9,7 @@ import requests
 import pandas as pd
 from src.kalshi_client import KalshiClient
 from src.intelligence import probabilities
-from src import wallet
+from src import wallet, paper_config
 from src.team_eth import EthProducer, validate_live, diagnose
 
 ROOT = Path("data/team")
@@ -351,16 +351,9 @@ def forecast(a, c, x, now, limits, producer=None):
 def veto(db, x, k, now):
     if db.execute("select halt from control").fetchone()[0]:
         return "Emergency stop"
-    if (
-        any(
-            type(v) not in (int, float) or not math.isfinite(v) or v < 0
-            for key, v in k.items()
-            if key not in ("assets", "compound", "news_enabled")
-        )
-        or type(k["loss_streak"]) != int
-        or k["loss_streak"] < 1
-    ):
-        return "Invalid risk configuration"
+    problem = next(paper_config.errors(k), None)
+    if problem:
+        return "Invalid risk configuration — " + problem
     if x.get("chief") is not True:
         return x.get("error", "No approval")
     if not (
@@ -404,18 +397,18 @@ def decide(db, items, k, now):
         db.execute("begin immediate")
         now = max(now, int(time.time()))
         k = wallet.config(db, k)
-        summary = wallet.state(db, k, now)
+        summary = wallet.state(db, k, now) if not any(paper_config.errors(k)) else None
         winner = False
         for a, x in sorted(
             items.items(), key=lambda i: i[1].get("edge", -1), reverse=True
         ):
-            x.update(
-                asset=a,
-                cash_before=summary["cash"] / 100,
-                budget=summary["budget"] / 100,
-                exposure=summary["exposure"] / 100,
-                account=summary["id"],
-            )
+            x.update(asset=a, account=wallet.account(db)["id"])
+            if summary:
+                x.update(
+                    cash_before=summary["cash"] / 100,
+                    budget=summary["budget"] / 100,
+                    exposure=summary["exposure"] / 100,
+                )
             if not math.isfinite(x.get("prob", 0)):
                 x.pop("prob")
                 x["chief"] = False
@@ -457,7 +450,7 @@ def settle(db, client, k=None):
             wallet.settle(db, ticker, up, now, k)
 
 
-def cycle(db, k, errors, producer=None):
+def cycle(db, k, errors, producer=None, monitor=None):
     client = KalshiClient()
     items = {}
     returns = {}
@@ -506,6 +499,9 @@ def cycle(db, k, errors, producer=None):
                 ).items()
                 if math.isfinite(v)
             }
+    if monitor is not None:
+        for item in items.values():
+            item["stop_scan"] = monitor.last_scan
     decide(db, items, k, int(time.time()))
 
 
@@ -517,6 +513,9 @@ def report(db, config):
     )
     fresh = True
     now = int(time.time())
+    if problems := list(paper_config.errors(config)):
+        print("Invalid risk configuration —", *problems)
+        return False
     s = wallet.state(db, config, now)
     print(
         "Paper USD",
@@ -632,7 +631,7 @@ def main(argv=None):
             elif time.time() >= due:
                 errors = news(db)
                 due = time.time() + config["news_seconds"]
-            cycle(db, config, errors, producer)
+            cycle(db, config, errors, producer, monitor)
             report(db, config)
             if args.once:
                 return 0

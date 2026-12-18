@@ -79,16 +79,16 @@ def inputs():
     return candles, quotes
 
 
-def seed(features, candles, quotes):
+def seed(features, candles, quotes, contract=CONTRACT, now=NOW):
     features.eth_buffer.buffer = candles
-    features.eth_buffer.rebuild_timeframes(BOUNDARY)
+    features.eth_buffer.rebuild_timeframes(now.floor("min"))
     b = features.kalshi_buffer
+    b.activate_contract(contract)
     b.features, b.feature_columns = features.market_engineer.build_market_features(
         quotes
     )
-    b.active_contract = CONTRACT
-    features.kalshi_status = {"received_at": NOW.isoformat()}
-    features.refresh_buffers = Mock(return_value=CONTRACT)
+    features.kalshi_status = {"received_at": now.isoformat()}
+    features.refresh_buffers = Mock(return_value=contract)
 
 
 def fixture_files():
@@ -235,6 +235,48 @@ class V4Pipeline(unittest.TestCase):
                     team_eth.validate_live(dict(record, **change), MARKET, T, 90)
             with self.assertRaises(ValueError):
                 team_eth.validate_live(record, MARKET, T + 60, 90)
+            # Keep one producer and engine alive across two contract changes.
+            previous = record
+            for minutes in (15, 30):
+                delta = pd.Timedelta(minutes=minutes)
+                now = NOW + delta
+                ticker = f"{TICKER}-{minutes}"
+                contract = dict(
+                    CONTRACT,
+                    ticker=ticker,
+                    contract_start=CONTRACT["contract_start"] + delta,
+                    contract_end=CONTRACT["contract_end"] + delta,
+                )
+                market = dict(
+                    MARKET,
+                    ticker=ticker,
+                    start=MARKET["start"] + minutes * 60,
+                    end=MARKET["end"] + minutes * 60,
+                    quoted=int(now.timestamp()),
+                )
+                with patch.object(Features, "utc_now", return_value=now), patch.object(
+                    Engine, "utc_now", return_value=now
+                ):
+                    seed(
+                        f,
+                        candles.shift(minutes, freq="min"),
+                        quotes.assign(
+                            timestamp=quotes.timestamp + delta, ticker=ticker
+                        ),
+                        contract,
+                        now,
+                    )
+                    producer.refresh()
+                    current, reason = producer.snapshot()
+                    self.assertIsNotNone(current, reason)
+                    with self.assertRaisesRegex(ValueError, "ticker mismatch"):
+                        team_eth.validate_live(
+                            previous, market, int(now.timestamp()), 90
+                        )
+                    team_eth.validate_live(current, market, int(now.timestamp()), 90)
+                    self.assertEqual(current["missing_features"], 0)
+                    self.assertEqual(len(team.probabilities(current)), 6)
+                    previous = current
             saved = pd.read_csv(team_eth.FILES[3])
             saved["probability_combined"] = 0.0
             saved.to_csv(team_eth.FILES[3], index=False)
